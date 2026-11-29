@@ -1,4 +1,10 @@
 package org.example.agentpractice.dto;
-
-public record ToolsChatRequest(String message) {
+public class ToolsChatRequest {
+    private String message;
+    public String getMessage() {
+        return message;
+    }
+    public void setMessage(String message) {
+        this.message = message;
+    }
 }
