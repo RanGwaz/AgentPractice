@@ -1,6 +1,8 @@
 spring:
   application:
     name: agent-practice
-
 server:
   port: 8080
+logging:
+  level:
+    dev.langchain4j: DEBUG
