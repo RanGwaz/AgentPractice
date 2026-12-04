@@ -1,5 +1,6 @@
 package org.example.agentpractice.dto;
 
+import java.util.List;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -22,6 +23,8 @@ public class EventDesignDto {
     private String reportingChannel;
     // 事件参数定义及隐私属性。
     private String eventParameters;
+    // 用于阶段三动态校验的结构化事件字段定义。
+    private List<EventFieldDto> eventFields;
     // 事件数据的隐私处理要求。
     private String privacyRequirements;
     // 该事件支持的业务指标。

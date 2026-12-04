@@ -59,7 +59,7 @@ public class EventPipelineController {
      * @param param 日志批次
      * @return 每条日志的处理状态
      */
-    @PostMapping("/logs")
+    @PostMapping({"/logs/ingest", "/logs"})
     public EventLogIngestVo ingest(@RequestBody EventLogIngestParam param) {
         return eventPipelineDelegate.ingest(param);
     }
@@ -69,7 +69,7 @@ public class EventPipelineController {
      * @param param 指标需求
      * @return 指标计算结果
      */
-    @PostMapping("/metrics")
+    @PostMapping({"/metrics/calculate", "/metrics"})
     public MetricCalculateVo calculate(@RequestBody MetricCalculateParam param) {
         return eventPipelineDelegate.calculate(param);
     }

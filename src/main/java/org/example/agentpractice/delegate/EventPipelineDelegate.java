@@ -44,7 +44,7 @@ public class EventPipelineDelegate {
      * @return 点位设计流
      */
     public SseEmitter designStream(EventDesignParam param) {
-        SseEmitter emitter = new SseEmitter(90000L);
+        SseEmitter emitter = new SseEmitter(600000L);
         eventDesignService.designStream(param, token -> sendStreamEvent(emitter, "token", token), design -> {
             sendStreamEvent(emitter, "complete", design);
             emitter.complete();

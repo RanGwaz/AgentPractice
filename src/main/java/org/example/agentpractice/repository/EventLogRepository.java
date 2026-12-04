@@ -5,6 +5,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -78,7 +79,7 @@ public class EventLogRepository {
                 EventLogParam eventLog = eventLogs.get(index);
                 statement.setString(1, eventLog.getLogId());
                 statement.setString(2, eventLog.getEventName());
-                statement.setTimestamp(3, Timestamp.from(Instant.parse(eventLog.getEventTime())));
+                statement.setTimestamp(3, Timestamp.from(OffsetDateTime.parse(eventLog.getEventTime()).toInstant()));
                 try {
                     statement.setString(4, objectMapper.writeValueAsString(eventLog.getProperties()));
                 } catch (RuntimeException exception) {

@@ -4,6 +4,8 @@ import org.example.agentpractice.converter.BeanConverter;
 import org.example.agentpractice.dto.EventLogParam;
 import org.example.agentpractice.dto.EventScriptTranslateParam;
 import org.example.agentpractice.dto.EventScriptTranslationVo;
+import org.example.agentpractice.dto.EventDesignDto;
+import org.example.agentpractice.repository.EventSchemaRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -13,6 +15,8 @@ public class EventScriptTranslationService {
     private PromptedLlmService promptedLlmService;
     @Autowired
     private AiJsonParser aiJsonParser;
+    @Autowired
+    private EventSchemaRepository eventSchemaRepository;
 
     /**
      * 将事件脚本转成脱敏日志样例，不执行脚本且不写入数据库。
@@ -24,13 +28,15 @@ public class EventScriptTranslationService {
         if (param == null || param.getEventScript() == null || param.getEventScript().isBlank()) {
             throw new IllegalArgumentException("事件脚本不能为空");
         }
-        if (param.getEventDesign() == null || (isBlank(param.getEventDesign().getEventCode()) && isBlank(param.getEventDesign().getEventName()))) {
+        if (param.getEventDesign() == null || isBlank(param.getEventDesign().getEventCode())) {
             throw new IllegalArgumentException("请提供有效的埋点设计");
         }
-        if (param.getEventScript().length() > 20000) {
-            throw new IllegalArgumentException("事件脚本超出长度限制");
+        EventDesignDto registeredDesign = eventSchemaRepository.findDesign(param.getEventDesign().getEventCode());
+        if (registeredDesign == null) {
+            throw new IllegalArgumentException("请先完成阶段一并登记事件 Schema");
         }
-        EventScriptTranslationVo result = aiJsonParser.parse(promptedLlmService.generate("event-script-translation.txt", param), EventScriptTranslationVo.class);
+        EventScriptTranslateParam trustedParam = BeanConverter.toEventScriptTranslateParam(param, registeredDesign);
+        EventScriptTranslationVo result = aiJsonParser.parse(promptedLlmService.generate("event-script-translation.txt", trustedParam), EventScriptTranslationVo.class);
         if (result == null || result.getEventLogs() == null) {
             throw new IllegalStateException("模型未生成日志内容");
         }
@@ -42,7 +48,7 @@ public class EventScriptTranslationService {
                 throw new IllegalStateException("模型生成的日志格式无效");
             }
         }
-        String eventIdentifier = isBlank(param.getEventDesign().getEventCode()) ? param.getEventDesign().getEventName() : param.getEventDesign().getEventCode();
+        String eventIdentifier = registeredDesign.getEventCode();
         return BeanConverter.toTranslation(result, eventIdentifier);
     }
     /**

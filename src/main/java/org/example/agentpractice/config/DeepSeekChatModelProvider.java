@@ -43,7 +43,7 @@ public class DeepSeekChatModelProvider {
         if (apiKey.isBlank()) {
             throw new IllegalStateException("DeepSeekApiKey is missing from config.json");
         }
-        chatModel = OpenAiChatModel.builder().apiKey(apiKey).baseUrl("https://api.deepseek.com").modelName("deepseek-flash").timeout(Duration.ofSeconds(60)).logRequests(false).logResponses(false).build();
-        streamingChatModel = OpenAiStreamingChatModel.builder().apiKey(apiKey).baseUrl("https://api.deepseek.com").modelName("deepseek-flash").timeout(Duration.ofSeconds(60)).logRequests(false).logResponses(false).build();
+        chatModel = OpenAiChatModel.builder().apiKey(apiKey).baseUrl("https://api.deepseek.com").modelName("deepseek-flash").timeout(Duration.ofSeconds(570)).logRequests(false).logResponses(false).build();
+        streamingChatModel = OpenAiStreamingChatModel.builder().apiKey(apiKey).baseUrl("https://api.deepseek.com").modelName("deepseek-flash").timeout(Duration.ofSeconds(570)).logRequests(false).logResponses(false).build();
     }
 }

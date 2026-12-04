@@ -15,10 +15,14 @@ import org.example.agentpractice.dto.MetricCalculateParam;
 import org.example.agentpractice.dto.MetricCalculateVo;
 import org.example.agentpractice.dto.MetricPlanDto;
 import org.example.agentpractice.dto.MetricPlanListDto;
+import org.example.agentpractice.dto.MetricCalculationPlanVo;
+import org.example.agentpractice.dto.EventFieldDto;
+import org.example.agentpractice.dto.MetricFilterDto;
 import org.example.agentpractice.dto.MetricResultVo;
 import org.example.agentpractice.converter.BeanConverter;
 import org.example.agentpractice.po.EventLogPo;
 import org.example.agentpractice.repository.EventLogRepository;
+import org.example.agentpractice.repository.EventSchemaRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -30,6 +34,8 @@ public class MetricCalculationService {
     private AiJsonParser aiJsonParser;
     @Autowired
     private EventLogRepository eventLogRepository;
+    @Autowired
+    private EventSchemaRepository eventSchemaRepository;
 
     /**
      * 解析有限指标计划，并按计划读取日志后在 Java 中计算。
@@ -41,39 +47,33 @@ public class MetricCalculationService {
         if (param == null || param.getMetricRequirements() == null || param.getMetricRequirements().isBlank()) {
             throw new IllegalArgumentException("指标需求不能为空");
         }
-        if (param.getMetricRequirements().length() > 5000) {
-            throw new IllegalArgumentException("指标需求超出长度限制");
-        }
         if (param.getLogIds() != null && param.getLogIds().size() > 1000) {
             throw new IllegalArgumentException("本次指标计算关联的日志数量超出限制");
         }
-        List<String> availableEventNames = eventLogRepository.findEventNames();
+        List<String> availableEventNames = eventSchemaRepository.findEventCodes();
         String eventCode = param.getEventCode();
         if ((eventCode == null || eventCode.isBlank()) && availableEventNames.size() == 1) {
             eventCode = availableEventNames.get(0);
         }
-        List<String> availableFields = param.getAvailableFields();
-        if ((availableFields == null || availableFields.isEmpty()) && eventCode != null && !eventCode.isBlank()) {
+        List<EventFieldDto> schemaFields = eventCode == null || eventCode.isBlank() ? List.of() : eventSchemaRepository.findFields(eventCode);
+        List<String> availableFields = schemaFields.stream().filter(field -> "PROPERTIES".equals(field.getFieldLocation())).map(EventFieldDto::getFieldName).toList();
+        if (availableFields.isEmpty() && eventCode != null && !eventCode.isBlank()) {
             availableFields = eventLogRepository.findPropertyNames(eventCode);
-        }
-        if (availableFields == null) {
-            availableFields = List.of();
         }
         MetricPlanListDto planList = aiJsonParser.parse(promptedLlmService.generate("metric-planning.txt", BeanConverter.toMetricPlanningInput(param, eventCode, availableFields, availableEventNames)), MetricPlanListDto.class);
         if (planList.getMetrics() == null || planList.getMetrics().isEmpty()) {
             throw new IllegalStateException("模型未生成可执行的指标计划");
         }
-        if (planList.getMetrics().size() > 3) {
-            throw new IllegalStateException("指标计划数量超出限制");
-        }
         List<MetricResultVo> results = new ArrayList<>();
+        List<MetricCalculationPlanVo> plans = new ArrayList<>();
         for (MetricPlanDto plan : planList.getMetrics()) {
-            if (eventCode != null && !eventCode.isBlank()) {
-                plan.setEventName(eventCode);
+            MetricPlanDto effectivePlan = BeanConverter.toMetricPlanDto(plan, eventCode);
+            results.add(calculateOne(effectivePlan, availableFields, param.getLogIds()));
+            if (isExecutable(effectivePlan, availableFields)) {
+                plans.add(toCalculationPlan(effectivePlan, param.getLogIds()));
             }
-            results.add(calculateOne(plan, availableFields, param.getLogIds()));
         }
-        return BeanConverter.toMetricCalculateVo(results);
+        return BeanConverter.toMetricCalculateVo(results, plans);
     }
     /**
      * 校验单项指标计划并计算匹配日志。
@@ -93,6 +93,15 @@ public class MetricCalculationService {
             return invalidPlan(plan);
         }
         if (!"COUNT".equals(operation) && availableFields != null && !availableFields.isEmpty() && !availableFields.contains(plan.getFieldName())) {
+            return invalidPlan(plan);
+        }
+        if (plan.getFilters() != null && !plan.getFilters().isEmpty()) {
+            for (MetricFilterDto filter : plan.getFilters()) {
+                if (filter == null || filter.getFieldName() == null || !availableFields.contains(filter.getFieldName()) || filter.getValue() == null) {
+                    return invalidPlan(plan);
+                }
+            }
+        } else if (plan.getFilterField() != null && !plan.getFilterField().isBlank() && (availableFields == null || !availableFields.contains(plan.getFilterField()))) {
             return invalidPlan(plan);
         }
         Instant startTime = parseTime(plan.getStartTime());
@@ -149,6 +158,58 @@ public class MetricCalculationService {
         return BeanConverter.toMetricResultVo(plan.getMetricName(), eventName, operation, value, matchedProperties.size(), numericCount, state);
     }
     /**
+     * 判断指标计划是否只引用受支持的操作和已登记字段。
+     *
+     * @param plan 模型生成的指标计划
+     * @param availableFields Schema 中允许使用的属性名
+     * @return 可由 Java 安全执行时返回 true
+     */
+    private boolean isExecutable(MetricPlanDto plan, List<String> availableFields) {
+        if (plan == null || plan.getEventName() == null || plan.getEventName().isBlank()) {
+            return false;
+        }
+        String operation = plan.getOperation() == null ? "" : plan.getOperation().trim().toUpperCase(Locale.ROOT);
+        if (!List.of("COUNT", "SUM", "AVG", "COUNT_DISTINCT").contains(operation)) {
+            return false;
+        }
+        if (!"COUNT".equals(operation) && (plan.getFieldName() == null || !availableFields.contains(plan.getFieldName()))) {
+            return false;
+        }
+        if (plan.getFilters() != null && !plan.getFilters().stream().allMatch(filter -> filter != null && filter.getFieldName() != null && availableFields.contains(filter.getFieldName()) && filter.getValue() != null)) {
+            return false;
+        }
+        return plan.getFilters() != null && !plan.getFilters().isEmpty() || plan.getFilterField() == null || plan.getFilterField().isBlank() || availableFields.contains(plan.getFilterField());
+    }
+    /**
+     * 生成只供界面解释计算过程的参数化 SQL 预览。
+     *
+     * @param plan 已按事件 Schema 校验的指标计划
+     * @return 可阅读的计算计划和字段映射
+     */
+    private MetricCalculationPlanVo toCalculationPlan(MetricPlanDto plan, List<String> logIds) {
+        String operation = plan.getOperation().trim().toUpperCase(Locale.ROOT);
+        String aggregate = "COUNT".equals(operation) ? "COUNT(*)" : operation + "(JSON_VALUE(payload_json, '$." + plan.getFieldName() + "'))";
+        StringBuilder query = new StringBuilder("SELECT ").append(aggregate).append(" AS metric_value\nFROM event_logs\nWHERE event_name = ?");
+        if (logIds != null && !logIds.isEmpty()) {
+            query.append("\n  AND log_id IN (:validLogIds)");
+        }
+        if (plan.getStartTime() != null && !plan.getStartTime().isBlank()) {
+            query.append("\n  AND event_time >= ?");
+        }
+        if (plan.getEndTime() != null && !plan.getEndTime().isBlank()) {
+            query.append("\n  AND event_time < ?");
+        }
+        if (plan.getFilters() != null && !plan.getFilters().isEmpty()) {
+            for (MetricFilterDto filter : plan.getFilters()) {
+                query.append("\n  AND JSON_VALUE(payload_json, '$.").append(filter.getFieldName()).append("') = ?");
+            }
+        } else if (plan.getFilterField() != null && !plan.getFilterField().isBlank()) {
+            query.append("\n  AND JSON_VALUE(payload_json, '$.").append(plan.getFilterField()).append("') = ?");
+        }
+        String fieldMapping = "COUNT".equals(operation) ? "事件条数" : plan.getFieldName() + " → properties." + plan.getFieldName();
+        return BeanConverter.toMetricCalculationPlanVo(plan.getMetricName(), plan.getEventName(), operation, plan.getFieldName(), fieldMapping, query.toString());
+    }
+    /**
      * 判断事件属性是否符合指标筛选条件。
      *
      * @param properties 事件属性
@@ -156,9 +217,16 @@ public class MetricCalculationService {
      * @return 符合条件时返回 true
      */
     private boolean matchesFilter(Map<String, Object> properties, MetricPlanDto plan) {
-        if (plan.getFilterField() == null || plan.getFilterField().isBlank()) {
+        if (plan.getFilters() != null && !plan.getFilters().isEmpty()) {
+            for (MetricFilterDto filter : plan.getFilters()) {
+                Object value = getFieldValue(properties, filter.getFieldName());
+                if (value == null || !String.valueOf(value).equals(filter.getValue())) {
+                    return false;
+                }
+            }
             return true;
         }
+        if (plan.getFilterField() == null || plan.getFilterField().isBlank()) return true;
         Object value = getFieldValue(properties, plan.getFilterField());
         return value != null && String.valueOf(value).equals(plan.getFilterValue());
     }

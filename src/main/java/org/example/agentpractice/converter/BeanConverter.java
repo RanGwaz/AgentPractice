@@ -6,18 +6,26 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Locale;
 import org.example.agentpractice.dto.ApiErrorVo;
 import org.example.agentpractice.dto.EventDesignDto;
+import org.example.agentpractice.dto.EventFieldDto;
 import org.example.agentpractice.dto.EventDesignVo;
 import org.example.agentpractice.dto.EventLogIngestVo;
 import org.example.agentpractice.dto.EventLogParam;
 import org.example.agentpractice.dto.EventLogResultVo;
+import org.example.agentpractice.dto.EventScriptTranslateParam;
 import org.example.agentpractice.dto.EventScriptTranslationVo;
 import org.example.agentpractice.dto.MetricCalculateParam;
 import org.example.agentpractice.dto.MetricCalculateVo;
+import org.example.agentpractice.dto.MetricCalculationPlanVo;
+import org.example.agentpractice.dto.MetricFilterDto;
+import org.example.agentpractice.dto.MetricPlanDto;
 import org.example.agentpractice.dto.MetricResultVo;
 import org.example.agentpractice.po.EventLogPo;
+import org.example.agentpractice.po.EventSchemaPo;
 import org.example.agentpractice.util.SensitiveDataMasker;
+import tools.jackson.databind.ObjectMapper;
 
 public class BeanConverter {
     /**
@@ -36,6 +44,7 @@ public class BeanConverter {
         target.setReportingFrequency(source.getReportingFrequency());
         target.setReportingChannel(source.getReportingChannel());
         target.setEventParameters(source.getEventParameters());
+        target.setEventFields(toEventFields(source.getEventFields()));
         target.setPrivacyRequirements(source.getPrivacyRequirements());
         target.setRelatedMetrics(source.getRelatedMetrics());
         return target;
@@ -74,6 +83,116 @@ public class BeanConverter {
         result.setRequiredFieldCount(10);
         result.setMissingFields(missingFields);
         result.setEventDesign(design);
+        return result;
+    }
+    /**
+     * 复制并规范化事件字段定义，供入库校验和前端展示共用。
+     *
+     * @param source 模型生成的字段定义
+     * @return 字段类型和位置已标准化的副本
+     */
+    public static List<EventFieldDto> toEventFields(List<EventFieldDto> source) {
+        List<EventFieldDto> result = new ArrayList<>();
+        if (source == null) {
+            return result;
+        }
+        for (EventFieldDto sourceField : source) {
+            if (sourceField == null) {
+                continue;
+            }
+            EventFieldDto field = new EventFieldDto();
+            field.setFieldName(sourceField.getFieldName());
+            String fieldType = sourceField.getFieldType() == null ? "string" : sourceField.getFieldType().trim().toLowerCase(Locale.ROOT);
+            if (List.of("varchar", "string", "text").contains(fieldType)) {
+                fieldType = "string";
+            } else if (List.of("integer", "int", "decimal", "number", "numeric", "float", "double").contains(fieldType)) {
+                fieldType = "number";
+            } else if (List.of("bool", "boolean").contains(fieldType)) {
+                fieldType = "boolean";
+            } else if (List.of("timestamp", "datetime", "date", "time").contains(fieldType)) {
+                fieldType = "timestamp";
+            } else if (List.of("json", "object", "array").contains(fieldType)) {
+                fieldType = "json";
+            }
+            field.setFieldType(fieldType);
+            String databaseType = sourceField.getDatabaseType();
+            if (databaseType == null || databaseType.isBlank()) {
+                databaseType = switch (fieldType) {
+                    case "number" -> "DECIMAL";
+                    case "boolean" -> "BOOLEAN";
+                    case "timestamp" -> "TIMESTAMP";
+                    case "json" -> "JSON";
+                    default -> "VARCHAR";
+                };
+            }
+            field.setDatabaseType(databaseType.toUpperCase(Locale.ROOT));
+            field.setRequired(sourceField.isRequired());
+            String fieldLocation = sourceField.getFieldLocation();
+            field.setFieldLocation("ROOT".equalsIgnoreCase(fieldLocation) ? "ROOT" : "PROPERTIES");
+            field.setBusinessMeaning(sourceField.getBusinessMeaning());
+            field.setPrivacyRequirement(sourceField.getPrivacyRequirement());
+            result.add(field);
+        }
+        return result;
+    }
+    /**
+     * 将点位设计转换为数据库中的结构化 Schema 记录。
+     *
+     * @param design 完整的事件设计
+     * @param objectMapper JSON 序列化工具
+     * @return 可持久化的 Schema 对象
+     */
+    public static EventSchemaPo toEventSchemaPo(EventDesignDto design, ObjectMapper objectMapper) {
+        EventSchemaPo result = new EventSchemaPo();
+        result.setEventCode(design.getEventCode());
+        result.setEventName(design.getEventName());
+        try {
+            result.setSchemaJson(objectMapper.writeValueAsString(toEventDesign(design)));
+        } catch (RuntimeException exception) {
+            throw new IllegalStateException("事件 Schema 保存失败");
+        }
+        return result;
+    }
+    /**
+     * 将数据库中的 Schema JSON 还原为字段定义。
+     *
+     * @param schemaJson 数据库中的字段 Schema
+     * @param objectMapper JSON 反序列化工具
+     * @return 结构化事件字段
+     */
+    public static List<EventFieldDto> toEventFields(String schemaJson, ObjectMapper objectMapper) {
+        try {
+            EventDesignDto design = objectMapper.readValue(schemaJson, EventDesignDto.class);
+            return toEventFields(design.getEventFields());
+        } catch (RuntimeException exception) {
+            throw new IllegalStateException("事件 Schema 无法读取");
+        }
+    }
+    /**
+     * 将数据库中的完整设计 JSON 还原为事件设计。
+     *
+     * @param schemaJson 数据库中的事件设计
+     * @param objectMapper JSON 反序列化工具
+     * @return 结构化事件设计
+     */
+    public static EventDesignDto toEventSchemaDesign(String schemaJson, ObjectMapper objectMapper) {
+        try {
+            return toEventDesign(objectMapper.readValue(schemaJson, EventDesignDto.class));
+        } catch (RuntimeException exception) {
+            throw new IllegalStateException("事件 Schema 无法读取");
+        }
+    }
+    /**
+     * 使用数据库中登记的完整事件设计创建脚本转译请求。
+     *
+     * @param source 原始脚本请求
+     * @param design 数据库中的权威事件设计
+     * @return 补齐权威设计后的请求
+     */
+    public static EventScriptTranslateParam toEventScriptTranslateParam(EventScriptTranslateParam source, EventDesignDto design) {
+        EventScriptTranslateParam result = new EventScriptTranslateParam();
+        result.setEventScript(source.getEventScript());
+        result.setEventDesign(toEventDesign(design));
         return result;
     }
     /**
@@ -147,12 +266,15 @@ public class BeanConverter {
      * @param results 逐条处理结果
      * @return 批量入库结果
      */
-    public static EventLogIngestVo toEventLogIngestVo(int receivedCount, int storedCount, int duplicateCount, int rejectedCount, List<EventLogResultVo> results) {
+    public static EventLogIngestVo toEventLogIngestVo(int receivedCount, int storedCount, int duplicateCount, int rejectedCount, List<String> validLogIds, long processingTimeMs, double averageLatencyMs, List<EventLogResultVo> results) {
         EventLogIngestVo result = new EventLogIngestVo();
         result.setReceivedCount(receivedCount);
         result.setStoredCount(storedCount);
         result.setDuplicateCount(duplicateCount);
         result.setRejectedCount(rejectedCount);
+        result.setValidLogIds(validLogIds);
+        result.setProcessingTimeMs(processingTimeMs);
+        result.setAverageLatencyMs(averageLatencyMs);
         result.setResults(results);
         return result;
     }
@@ -202,10 +324,67 @@ public class BeanConverter {
      * @param results 指标结果列表
      * @return 指标计算响应
      */
-    public static MetricCalculateVo toMetricCalculateVo(List<MetricResultVo> results) {
+    public static MetricCalculateVo toMetricCalculateVo(List<MetricResultVo> results, List<MetricCalculationPlanVo> plans) {
         MetricCalculateVo result = new MetricCalculateVo();
         result.setMetricCount(results.size());
         result.setResults(results);
+        result.setPlans(plans);
+        return result;
+    }
+    /**
+     * 创建经字段白名单校验的指标计划展示对象。
+     *
+     * @param metricName 指标名称
+     * @param eventCode 事件编码
+     * @param operation 受限聚合方式
+     * @param fieldName 已校验的属性名
+     * @param fieldMapping 属性字段映射
+     * @param queryPreview 参数化 SQL 参考文本
+     * @return 前端可展示的计算计划
+     */
+    public static MetricCalculationPlanVo toMetricCalculationPlanVo(String metricName, String eventCode, String operation, String fieldName, String fieldMapping, String queryPreview) {
+        MetricCalculationPlanVo result = new MetricCalculationPlanVo();
+        result.setMetricName(metricName);
+        result.setEventCode(eventCode);
+        result.setOperation(operation);
+        result.setFieldName(fieldName);
+        result.setFieldMapping(fieldMapping);
+        result.setQueryPreview(queryPreview);
+        return result;
+    }
+    /**
+     * 复制并规范化模型生成的指标计划。
+     *
+     * @param source 原始指标计划
+     * @param eventCode 当前工作流的稳定事件编码
+     * @return 使用稳定事件编码的计划副本
+     */
+    public static MetricPlanDto toMetricPlanDto(MetricPlanDto source, String eventCode) {
+        MetricPlanDto result = new MetricPlanDto();
+        if (source == null) {
+            return result;
+        }
+        result.setMetricName(source.getMetricName());
+        result.setEventName(eventCode == null || eventCode.isBlank() ? source.getEventName() : eventCode);
+        result.setOperation(source.getOperation());
+        result.setFieldName(source.getFieldName());
+        result.setStartTime(source.getStartTime());
+        result.setEndTime(source.getEndTime());
+        result.setFilterField(source.getFilterField());
+        result.setFilterValue(source.getFilterValue());
+        List<MetricFilterDto> filters = new ArrayList<>();
+        if (source.getFilters() != null) {
+            for (MetricFilterDto sourceFilter : source.getFilters()) {
+                if (sourceFilter == null) {
+                    continue;
+                }
+                MetricFilterDto filter = new MetricFilterDto();
+                filter.setFieldName(sourceFilter.getFieldName());
+                filter.setValue(sourceFilter.getValue());
+                filters.add(filter);
+            }
+        }
+        result.setFilters(filters);
         return result;
     }
     /**

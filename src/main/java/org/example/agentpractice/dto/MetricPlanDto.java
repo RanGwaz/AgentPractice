@@ -1,5 +1,6 @@
 package org.example.agentpractice.dto;
 
+import java.util.List;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -22,4 +23,6 @@ public class MetricPlanDto {
     private String filterField;
     // 属性筛选值。
     private String filterValue;
+    // 可组合的多个属性筛选条件。
+    private List<MetricFilterDto> filters;
 }
