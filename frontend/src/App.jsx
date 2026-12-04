@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 
 const workflowSteps = [
-  { title: '点位设计', description: '描述场景与指标' },
-  { title: '日志预览', description: '生成事件样例' },
-  { title: '确认入库', description: '校验并脱敏' },
-  { title: '指标结果', description: '查看计算结果' },
+  { title: '点位设计' },
+  { title: '日志预览' },
+  { title: '确认入库' },
+  { title: '指标结果' },
 ]
 
 const propertyLabels = {
@@ -243,7 +243,7 @@ function DesignDocument({ design, streamText, isStreaming, completedAt, elapsedM
     <header className="output-toolbar">
       <div className="output-title"><h2>AI 埋点方案生成区</h2><span className={`output-status ${isStreaming ? 'is-generating' : design ? 'is-complete' : ''}`}>{status}</span></div>
       <div className="output-actions">
-        <button type="button" disabled={!markdown} onClick={copyMarkdown}>{copied ? '已复制' : '一键复制'}</button>
+        <button type="button" disabled={!markdown} onClick={copyMarkdown}>{copied ? '已复制' : '复制 Markdown'}</button>
         <button type="button" disabled={!canRegenerate || isStreaming} onClick={onRegenerate}>重新生成</button>
       </div>
     </header>
@@ -255,23 +255,15 @@ function DesignDocument({ design, streamText, isStreaming, completedAt, elapsedM
         <span>生成报文仅用于当前预览，确认入库后将落库归档。</span>
         {completedAt && <small>完成于 {new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' }).format(completedAt)} · 处理时长 {formatElapsed(elapsedMilliseconds)}</small>}
       </div>
-      {design?.complete && <button className="primary-button" type="button" onClick={onContinue}>下一步：日志预览</button>}
+      {design?.complete && <button className="primary-button" type="button" onClick={onContinue}>确认方案，进入第 2 步：日志预览 →</button>}
     </footer>
   </section>
 }
 
-function LogPreview({ logs, design }) {
+function LogPreview({ logs, design, visibleCount, animate }) {
   if (!logs?.length) return null
-  return <section className="preview-section">
-    <div className="preview-heading">
-      <div>
-        <span className="eyebrow">日志预览</span>
-        <h3>{logs.length} 条事件日志</h3>
-      </div>
-      <span className="event-code">{design?.eventCode}</span>
-    </div>
-    <div className="log-list">
-      {logs.map((log, index) => <article className="log-card" key={log.logId || index}>
+  return <div className="log-list">
+      {logs.slice(0, visibleCount ?? logs.length).map((log, index) => <article className={`log-card ${animate ? 'log-card-enter' : ''}`} style={animate ? { animationDelay: `${Math.min(index * 70, 280)}ms` } : undefined} key={log.logId || index}>
         <div className="log-heading">
           <span className="log-index">{String(index + 1).padStart(2, '0')}</span>
           <div className="log-title">
@@ -287,7 +279,49 @@ function LogPreview({ logs, design }) {
           </div>)}
         </dl>
       </article>)}
+  </div>
+}
+
+function TranslationOutput({ result, design, visibleCount, isAnimating, onPrevious, onContinue }) {
+  const [viewMode, setViewMode] = useState('structured')
+  const [copied, setCopied] = useState(false)
+  const contentRef = useRef(null)
+  const logs = result?.eventLogs || []
+  const canContinue = Boolean(result && logs.length > 0 && visibleCount >= logs.length && !isAnimating)
+  useEffect(() => {
+    setViewMode('structured')
+  }, [result])
+  useEffect(() => {
+    if (isAnimating && contentRef.current) contentRef.current.scrollTo({ top: contentRef.current.scrollHeight, behavior: 'smooth' })
+  }, [visibleCount, isAnimating])
+  async function copyLogs() {
+    if (!result || !navigator.clipboard) return
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(result, null, 2))
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    } catch {
+      setCopied(false)
+    }
+  }
+  return <section className="work-pane output-pane">
+    <header className="pane-toolbar">
+      <div className="pane-heading"><h2>AI 模拟日志输出区</h2><span className={`output-status ${isAnimating ? 'is-generating' : result ? 'is-complete' : ''}`}>{isAnimating ? '生成中' : result ? `已生成 ${logs.length} 条事件日志` : '待生成'}</span></div>
+      <div className="output-actions">
+        <div className="view-switch" role="group" aria-label="日志显示方式">
+          <button className={viewMode === 'structured' ? 'selected' : ''} disabled={!result || isAnimating} onClick={() => setViewMode('structured')} type="button">结构化视图</button>
+          <button className={viewMode === 'json' ? 'selected' : ''} disabled={!result || isAnimating} onClick={() => setViewMode('json')} type="button">JSON 源码</button>
+        </div>
+        <button className="toolbar-button" disabled={!result} onClick={copyLogs} type="button">{copied ? '已复制' : '一键复制'}</button>
+      </div>
+    </header>
+    <div className="pane-scroll log-output-content" ref={contentRef} aria-live="polite">
+      {result && viewMode === 'json' ? <pre className="json-source"><code>{JSON.stringify(result, null, 2)}</code></pre> : isAnimating && visibleCount === 0 ? <div className="pane-empty"><span className="typing-cursor" /></div> : logs.length > 0 ? <LogPreview logs={logs} design={design} visibleCount={visibleCount} animate /> : isAnimating ? <div className="pane-empty"><span className="typing-cursor" /></div> : <div className="pane-empty"><span className="empty-sparkle">✦</span><p>生成的事件日志会显示在这里。</p></div>}
     </div>
+    <footer className="pane-footer">
+      <div className="pane-footer-note">日志预览仅用于确认；继续后将校验、脱敏并入库。</div>
+      <div className="pane-footer-actions"><button className="secondary-button" disabled={isAnimating} onClick={onPrevious} type="button">上一步</button><button className="primary-button" disabled={!canContinue} onClick={onContinue} type="button">下一步：确认入库 →</button></div>
+    </footer>
   </section>
 }
 
@@ -355,11 +389,12 @@ export default function App() {
   const [designCompletedAt, setDesignCompletedAt] = useState(null)
   const [designElapsedMilliseconds, setDesignElapsedMilliseconds] = useState(null)
   const [translationResult, setTranslationResult] = useState(null)
+  const [visibleLogCount, setVisibleLogCount] = useState(0)
   const [ingestionResult, setIngestionResult] = useState(null)
   const [metricResult, setMetricResult] = useState(null)
   const designFormRef = useRef(null)
 
-  async function request(path, body) {
+  async function request(path, body, keepBusy = false) {
     setBusy(true)
     setError('')
     try {
@@ -375,7 +410,7 @@ export default function App() {
       setError(requestError.message || '请求失败，请确认服务已启动。')
       return null
     } finally {
-      setBusy(false)
+      if (!keepBusy) setBusy(false)
     }
   }
 
@@ -417,6 +452,7 @@ export default function App() {
           setDesignCompletedAt(new Date())
           setDesignElapsedMilliseconds(performance.now() - startedAt)
           setTranslationResult(null)
+          setVisibleLogCount(0)
           setIngestionResult(null)
           setMetricResult(null)
         } else if (message.eventName === 'error') {
@@ -452,11 +488,24 @@ export default function App() {
 
   async function submitTranslation(event) {
     event.preventDefault()
-    const result = await request('translate', { eventScript, eventDesign: designResult.eventDesign })
-    if (!result) return
+    setTranslationResult(null)
+    setVisibleLogCount(0)
+    const result = await request('translate', { eventScript, eventDesign: designResult.eventDesign }, true)
+    if (!result) {
+      setBusy(false)
+      return
+    }
     setTranslationResult(result)
     setIngestionResult(null)
     setMetricResult(null)
+    const logs = result.eventLogs || []
+    const animatedCount = Math.min(logs.length, 12)
+    for (let index = 0; index < animatedCount; index += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 110))
+      setVisibleLogCount(index + 1)
+    }
+    if (logs.length > animatedCount) setVisibleLogCount(logs.length)
+    setBusy(false)
   }
 
   async function submitIngestion() {
@@ -492,6 +541,7 @@ export default function App() {
     setDesignCompletedAt(null)
     setDesignElapsedMilliseconds(null)
     setTranslationResult(null)
+    setVisibleLogCount(0)
     setIngestionResult(null)
     setMetricResult(null)
   }
@@ -504,89 +554,87 @@ export default function App() {
     setDesignCompletedAt(null)
     setDesignElapsedMilliseconds(null)
     setTranslationResult(null)
+    setVisibleLogCount(0)
     setIngestionResult(null)
     setMetricResult(null)
   }
 
   function canOpenStep(index) {
     if (index === 0) return true
-    if (index === 1) return Boolean(designResult)
-    if (index === 2) return Boolean(translationResult)
-    return Boolean(ingestionResult)
+    if (index === 1) return Boolean(designResult?.complete)
+    if (index === 2) return Boolean(translationResult?.eventLogs?.length)
+    return Boolean(ingestionResult && ingestionResult.rejectedCount === 0)
   }
 
   return <div className="app-shell">
     <header className="topbar">
-      <a className="brand" href="#top">埋点设计工作台</a>
-      <button className="reset-button" onClick={resetWorkflow} type="button">新建流程</button>
+      <div className="topbar-inner">
+        <a className="brand" href="#top">埋点设计工作台</a>
+        <nav className="top-stepper" aria-label="埋点处理步骤">
+          {workflowSteps.map((step, index) => <div className="top-step-slot" key={step.title}>
+            <button className={`top-step-button ${activeStep === index ? 'active' : ''} ${index < activeStep ? 'complete' : ''}`} disabled={!canOpenStep(index) || busy} onClick={() => { setActiveStep(index); setError('') }} type="button">
+              <span className="top-step-number">{index < activeStep ? '✓' : index + 1}</span><span>{step.title}</span>
+            </button>
+            {index < workflowSteps.length - 1 && <span className={`top-step-connector ${index < activeStep ? 'complete' : ''}`} />}
+          </div>)}
+        </nav>
+        <button className="reset-button" disabled={busy} onClick={resetWorkflow} type="button">新建流程</button>
+      </div>
     </header>
     <main className="workspace" id="top">
-      <div className="page-heading">
-        <div>
-          <span className="eyebrow">EVENT WORKFLOW</span>
-          <h1>从业务场景到指标结果</h1>
-        </div>
-        <span className="step-counter">步骤 {activeStep + 1} / 4</span>
-      </div>
-      <nav className="stepper" aria-label="埋点处理步骤">
-        {workflowSteps.map((step, index) => <button className={`stepper-item ${activeStep === index ? 'active' : ''} ${index < activeStep ? 'complete' : ''}`} disabled={!canOpenStep(index)} onClick={() => { setActiveStep(index); setError('') }} key={step.title} type="button">
-          <span className="step-number">{index < activeStep ? '✓' : index + 1}</span>
-          <span className="step-copy"><strong>{step.title}</strong><small>{step.description}</small></span>
-        </button>)}
-      </nav>
-      <section className={`work-card ${activeStep === 0 ? 'design-work-card' : ''}`}>
+      <section className="workbench">
         {activeStep === 0 && <div className="design-workspace">
-          <aside className="design-input-panel">
-            <div className="section-heading">
-              <div><span className="eyebrow">第 1 步</span><h2>设计输入</h2></div>
-            </div>
+          <aside className="work-pane input-pane design-input-panel">
+            <header className="pane-toolbar input-toolbar"><div className="pane-heading"><span className="pane-step">第 1 步</span><h2>点位设计</h2></div></header>
             <form ref={designFormRef} onSubmit={submitDesign}>
               <label>业务场景<textarea required value={sceneDescription} onChange={(event) => editDesignInput(setSceneDescription, event.target.value)} placeholder="说明业务动作、触发时间和需要采集的车辆或用户字段" /></label>
               <label>指标需求<textarea required value={metricRequirements} onChange={(event) => editDesignInput(setMetricRequirements, event.target.value)} placeholder="例如：完成次数、充入电量总和、平均时长" /></label>
               <label>数据字典 <span>可选</span><textarea value={dataDictionary} onChange={(event) => editDesignInput(setDataDictionary, event.target.value)} placeholder="字段名、类型、业务含义和单位" /></label>
-              <div className="form-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? '正在生成…' : '生成设计文档'}</button></div>
+              <div className="input-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? '生成中…' : '生成设计文档'}</button></div>
             </form>
           </aside>
           <DesignDocument design={designResult?.eventDesign} streamText={designDraftText} isStreaming={busy} completedAt={designCompletedAt} elapsedMilliseconds={designElapsedMilliseconds} onRegenerate={regenerateDesign} canRegenerate={Boolean(sceneDescription.trim() && metricRequirements.trim())} onContinue={() => setActiveStep(1)} />
         </div>}
-        {activeStep === 1 && <>
-          <div className="section-heading">
-            <div><span className="eyebrow">第 2 步</span><h2>把事件脚本整理成日志</h2></div>
-          </div>
-          <div className="context-card"><span>当前事件</span><strong>{designResult.eventDesign.eventName}</strong><code>{designResult.eventDesign.eventCode}</code></div>
-          <form onSubmit={submitTranslation}>
-            <label>事件脚本<textarea required value={eventScript} onChange={(event) => { setEventScript(event.target.value); setTranslationResult(null); setIngestionResult(null); setMetricResult(null) }} placeholder="描述事件发生时拿到的字段和值。模型会按点位设计整理日志，敏感值在预览中保持明文。" /></label>
-            <div className="form-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? '正在整理…' : '生成日志预览'}</button></div>
-          </form>
-          {translationResult && <>
-            <LogPreview logs={translationResult.eventLogs} design={designResult.eventDesign} />
-            <div className="notice-card">预览保留脚本提供的业务值。确认入库后，系统会按规则脱敏敏感字段。</div>
-            <div className="form-actions"><button className="primary-button" onClick={() => setActiveStep(2)} type="button">继续：确认入库</button></div>
-          </>}
-        </>}
-        {activeStep === 2 && <>
-          <div className="section-heading">
-            <div><span className="eyebrow">第 3 步</span><h2>确认日志并入库</h2></div>
-          </div>
-          <div className="ingest-intro"><strong>{translationResult.eventLogs.length} 条日志</strong><span>提交后将校验格式、去重、脱敏并写入本地数据库。</span></div>
-          <LogPreview logs={translationResult.eventLogs} design={designResult.eventDesign} />
-          <div className="form-actions"><button className="primary-button" disabled={busy || translationResult.eventLogs.length === 0} onClick={submitIngestion} type="button">{busy ? '正在处理…' : '脱敏并入库'}</button></div>
-          <IngestionSummary result={ingestionResult} />
-          {ingestionResult && ingestionResult.rejectedCount === 0 && <div className="form-actions"><button className="primary-button" onClick={() => setActiveStep(3)} type="button">继续：计算指标</button></div>}
-        </>}
-        {activeStep === 3 && <>
-          <div className="section-heading">
-            <div><span className="eyebrow">第 4 步</span><h2>计算并查看业务指标</h2></div>
-          </div>
-          <div className="context-card"><span>计算范围</span><strong>{designResult.eventDesign.eventName}</strong><code>{designResult.eventDesign.eventCode}</code></div>
-          <form onSubmit={submitMetrics}>
-            <label>指标需求<textarea required value={metricRequirements} onChange={(event) => setMetricRequirements(event.target.value)} placeholder="描述要计算的事件数、总和或平均值" /></label>
-            <div className="form-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? '正在计算…' : '计算指标'}</button></div>
-          </form>
-          <MetricResults result={metricResult} />
-        </>}
-        {error && <div className="error-banner" role="alert">{error}</div>}
+        {activeStep === 1 && <div className="design-workspace">
+          <aside className="work-pane input-pane script-pane">
+            <header className="pane-toolbar input-toolbar"><div className="pane-heading"><span className="pane-step">第 2 步</span><h2>事件脚本</h2></div></header>
+            <div className="context-card"><div><strong>{designResult.eventDesign.eventName}</strong><code>{designResult.eventDesign.eventCode}</code></div></div>
+            <form className="script-form" onSubmit={submitTranslation}>
+              <label>事件脚本<textarea required value={eventScript} onChange={(event) => { setEventScript(event.target.value); setTranslationResult(null); setVisibleLogCount(0); setIngestionResult(null); setMetricResult(null) }} placeholder="描述一次或多次事件发生时拿到的字段和值。" /></label>
+              <div className="input-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? '生成日志预览中…' : '生成日志预览'}</button></div>
+            </form>
+          </aside>
+          <TranslationOutput result={translationResult} design={designResult.eventDesign} visibleCount={visibleLogCount} isAnimating={busy} onPrevious={() => setActiveStep(0)} onContinue={() => setActiveStep(2)} />
+        </div>}
+        {activeStep === 2 && <div className="design-workspace">
+          <aside className="work-pane input-pane operation-pane">
+            <header className="pane-toolbar input-toolbar"><div className="pane-heading"><span className="pane-step">第 3 步</span><h2>确认入库</h2></div></header>
+            <div className="operation-summary"><strong>{translationResult.eventLogs.length} 条事件日志</strong><p>入库前将校验格式、按隐私规则脱敏，并根据 logId 去重。</p></div>
+            <div className="input-actions"><button className="primary-button" disabled={busy || translationResult.eventLogs.length === 0} onClick={submitIngestion} type="button">{busy ? '正在入库…' : '脱敏并入库'}</button></div>
+          </aside>
+          <section className="work-pane output-pane">
+            <header className="pane-toolbar"><div className="pane-heading"><h2>日志入库结果</h2><span className={`output-status ${ingestionResult ? 'is-complete' : ''}`}>{ingestionResult ? '处理完成' : '待确认'}</span></div></header>
+            <div className="pane-scroll">{ingestionResult ? <IngestionSummary result={ingestionResult} /> : <div className="pane-empty"><span className="empty-sparkle">✓</span><p>确认后，系统会校验并脱敏本批日志，再写入数据库。</p></div>}</div>
+            <footer className="pane-footer"><span className="pane-footer-note">日志属性将脱敏后保存至本地数据库。</span><div className="pane-footer-actions"><button className="secondary-button" disabled={busy} onClick={() => setActiveStep(1)} type="button">上一步</button>{ingestionResult && ingestionResult.rejectedCount === 0 && <button className="primary-button" disabled={busy} onClick={() => setActiveStep(3)} type="button">下一步：计算指标 →</button>}</div></footer>
+          </section>
+        </div>}
+        {activeStep === 3 && <div className="design-workspace">
+          <aside className="work-pane input-pane operation-pane">
+            <header className="pane-toolbar input-toolbar"><div className="pane-heading"><span className="pane-step">第 4 步</span><h2>指标需求</h2></div></header>
+            <div className="context-card"><div><strong>{designResult.eventDesign.eventName}</strong><code>{designResult.eventDesign.eventCode}</code></div></div>
+            <form className="metric-form" onSubmit={submitMetrics}>
+              <label>需要计算的指标<textarea required value={metricRequirements} onChange={(event) => setMetricRequirements(event.target.value)} placeholder="例如：完成次数、充入电量总和、平均时长" /></label>
+              <div className="input-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? '计算中…' : '计算指标'}</button></div>
+            </form>
+          </aside>
+          <section className="work-pane output-pane">
+            <header className="pane-toolbar"><div className="pane-heading"><h2>指标计算结果</h2><span className={`output-status ${metricResult ? 'is-complete' : ''}`}>{metricResult ? '已完成' : '待计算'}</span></div></header>
+            <div className="pane-scroll">{metricResult ? <MetricResults result={metricResult} /> : <div className="pane-empty"><span className="empty-sparkle">∑</span><p>计算结果将在这里展示。</p></div>}</div>
+            <footer className="pane-footer"><span className="pane-footer-note">模型生成计算计划，指标值由 Java 根据入库日志计算。</span><div className="pane-footer-actions"><button className="secondary-button" disabled={busy} onClick={() => setActiveStep(2)} type="button">上一步</button></div></footer>
+          </section>
+        </div>}
       </section>
+      {error && <div className="error-banner global-error" role="alert">{error}</div>}
     </main>
   </div>
 }
