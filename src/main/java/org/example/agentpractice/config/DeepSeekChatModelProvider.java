@@ -1,7 +1,9 @@
 package org.example.agentpractice.config;
+
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import jakarta.annotation.PostConstruct;
+import java.time.Duration;
 import lombok.Getter;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -13,11 +15,18 @@ import java.nio.file.Path;
 
 @Component
 public class DeepSeekChatModelProvider {
+    // 读取本地配置文件的 JSON 工具。
     @Autowired
     private ObjectMapper objectMapper;
+    // 当前配置的 LangChain4j 聊天模型。
     @Getter
     private ChatModel chatModel;
 
+    /**
+     * 读取本地密钥并初始化模型客户端。
+     *
+     * @throws IOException 配置文件无法读取时抛出
+     */
     @PostConstruct
     public void initialize() throws IOException {
         Path configPath = Path.of("config.json");
@@ -29,6 +38,6 @@ public class DeepSeekChatModelProvider {
         if (apiKey.isBlank()) {
             throw new IllegalStateException("DeepSeekApiKey is missing from config.json");
         }
-        chatModel = OpenAiChatModel.builder().apiKey(apiKey).baseUrl("https://api.deepseek.com").modelName("deepseek-flash").logRequests(true).logResponses(true).build();
+        chatModel = OpenAiChatModel.builder().apiKey(apiKey).baseUrl("https://api.deepseek.com").modelName("deepseek-flash").timeout(Duration.ofSeconds(60)).logRequests(true).logResponses(true).build();
     }
 }

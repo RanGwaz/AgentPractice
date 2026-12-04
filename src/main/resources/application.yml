@@ -1,8 +1,22 @@
 spring:
   application:
     name: agent-practice
+  datasource:
+    url: jdbc:h2:file:./data/tracking;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000;DB_CLOSE_ON_EXIT=FALSE;AUTO_SERVER=TRUE
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+    hikari:
+      maximum-pool-size: 30
+      connection-timeout: 10000
+  sql:
+    init:
+      mode: always
 server:
   port: 8080
+tracking:
+  ingest:
+    max-batch-size: 1000
 logging:
   level:
     dev.langchain4j: DEBUG

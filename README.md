@@ -1,19 +1,18 @@
-# AgentPractice
-Just Learning Agent
+# 埋点日志智能生成与处理服务
 
-JDK 20 + Spring Boot + LangChain4j 学习项目。DeepSeek API Key 从项目根目录的 `config.json`（字段 `DeepSeekApiKey`）读取；该文件已加入 `.gitignore`。
+基于 Java 20、Spring Boot、LangChain4j 和 DeepSeek 的本地学习项目，演示从埋点设计到日志指标计算的四阶段流程。项目不包含登录鉴权和 RAG。
 
-## 后端启动
+## 启动
+
+在项目根目录 `config.json` 中配置 `DeepSeekApiKey`。该文件已加入 `.gitignore`，不要提交或分享其内容。
+
+启动后端：
 
 ```bash
 mvn spring-boot:run
 ```
 
-默认监听 `http://localhost:8080`。
-
-## React 前端启动
-
-另开一个终端：
+另开终端启动前端：
 
 ```bash
 cd frontend
@@ -21,16 +20,21 @@ npm install
 npm run dev
 ```
 
-打开 Vite 输出的本地地址（默认 `http://localhost:5173`）。开发服务器会把 `/api` 请求转发到 Spring Boot。
+打开 Vite 输出的地址，默认是 `http://localhost:5173`。前端通过开发代理将 `/api` 请求转到 Spring Boot 的 `8080` 端口。
 
-## Tools 调用示例
+## 四阶段流程
 
-前端请求 `POST /api/v1/tools/chat`，也可以直接调用：
+1. `POST /api/v1/tracking/design`：输入场景描述、指标需求和可选数据字典。模型生成点位设计，服务检查十个字段是否齐全。
+2. `POST /api/v1/tracking/translate`：输入脚本和阶段一设计。模型将脚本描述转成日志样例，仅返回结果，不入库。
+3. `POST /api/v1/tracking/logs`：批量提交日志。服务脱敏、校验、按 `logId` 去重，再将有效日志批量写入 H2。
+4. `POST /api/v1/tracking/metrics`：输入自然语言指标需求。模型只负责生成有限的计算计划；Java 根据入库日志执行计数、求和、平均值或去重计数。
 
-```json
-{"message":"请调用加法工具计算 23 + 19，并告诉我结果。"}
-```
+接口字段和校验规则见 [埋点服务接口与流程](docs/埋点服务接口与流程.md)。
 
-调用链：Controller → Delegate → Service → LangChain4j AI Service → `CalculatorTools.add` → DeepSeek。
+## 本地数据与安全
 
-本地学习模式会记录 LangChain4j 的模型请求和响应；提示词与工具数据可能进入日志。
+- H2 文件数据库放在项目根目录的 `data/`，已加入 `.gitignore`。
+- 模型调用超时为 60 秒；批量入库最多接收 1000 条，每条事件属性最多 16 KB。
+- 输入发送给模型前、日志入库前和结果返回前执行敏感数据脱敏。账号标识和令牌完全遮蔽。正则识别不能覆盖所有公司内部格式；迁移到公司环境前，应按内部规范补充脱敏规则，并确认模型服务的数据出境要求。
+- LangChain4j 请求/响应日志已开启，可能记录脱敏后的提示词和模型响应。分享日志前先检查内容。
+- Spring MVC、delegate、service 分层；各 Bean 通过字段注解注入。项目级约束见 [.agents/skills/java-project-rules/SKILL.md](.agents/skills/java-project-rules/SKILL.md)。

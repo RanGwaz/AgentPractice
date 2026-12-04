@@ -38,6 +38,9 @@ build/
 .DS_Store
 # Local credentials
 config.json
+/data/
+*.mv.db
+*.trace.db
 
 # React frontend
 frontend/node_modules/
