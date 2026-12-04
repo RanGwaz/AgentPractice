@@ -34,7 +34,7 @@ mvn -Dtest=EventPipelineFlowTest test
 
 ## 四阶段流程
 
-1. `POST /api/v1/tracking/design`：输入场景描述、指标需求和可选数据字典。模型生成点位设计，服务检查十个字段是否齐全。
+1. `POST /api/v1/tracking/design/stream`：输入场景描述、指标需求和可选数据字典。服务以 SSE 转发 LangChain4j 模型片段，前端将 JSON 片段逐步排版为点位设计文档，并显示字段完整度、完成时间和处理时长。同步接口 `POST /api/v1/tracking/design` 仍可供非流式调用。
 2. `POST /api/v1/tracking/translate`：输入脚本和阶段一设计。模型将脚本描述转成日志样例，仅返回结果，不入库。
 3. `POST /api/v1/tracking/logs`：批量提交日志。服务脱敏、校验、按 `logId` 去重，再将有效日志批量写入 H2。
 4. `POST /api/v1/tracking/metrics`：输入自然语言指标需求。模型只负责生成有限的计算计划；Java 根据入库日志执行计数、求和、平均值或去重计数。

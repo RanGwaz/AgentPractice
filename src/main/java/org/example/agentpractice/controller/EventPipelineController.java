@@ -9,11 +9,13 @@ import org.example.agentpractice.dto.EventScriptTranslateParam;
 import org.example.agentpractice.dto.EventScriptTranslationVo;
 import org.example.agentpractice.dto.MetricCalculateParam;
 import org.example.agentpractice.dto.MetricCalculateVo;
+import org.springframework.http.MediaType;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @RestController
 @RequestMapping("/api/v1/tracking")
@@ -30,6 +32,16 @@ public class EventPipelineController {
     @PostMapping("/design")
     public EventDesignVo design(@RequestBody EventDesignParam param) {
         return eventPipelineDelegate.design(param);
+    }
+    /**
+     * 流式生成点位设计并通过服务端事件返回模型片段。
+     *
+     * @param param 点位设计请求
+     * @return 点位设计流
+     */
+    @PostMapping(value = "/design/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter designStream(@RequestBody EventDesignParam param) {
+        return eventPipelineDelegate.designStream(param);
     }
     /**
      * 将事件脚本转换为日志样例，不执行入库。

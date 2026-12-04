@@ -1,7 +1,9 @@
 package org.example.agentpractice.config;
 
 import dev.langchain4j.model.chat.ChatModel;
+import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
+import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import jakarta.annotation.PostConstruct;
 import java.time.Duration;
 import lombok.Getter;
@@ -21,6 +23,9 @@ public class DeepSeekChatModelProvider {
     // 当前配置的 LangChain4j 聊天模型。
     @Getter
     private ChatModel chatModel;
+    // 当前配置的 LangChain4j 流式聊天模型。
+    @Getter
+    private StreamingChatModel streamingChatModel;
 
     /**
      * 读取本地密钥并初始化模型客户端。
@@ -39,5 +44,6 @@ public class DeepSeekChatModelProvider {
             throw new IllegalStateException("DeepSeekApiKey is missing from config.json");
         }
         chatModel = OpenAiChatModel.builder().apiKey(apiKey).baseUrl("https://api.deepseek.com").modelName("deepseek-flash").timeout(Duration.ofSeconds(60)).logRequests(false).logResponses(false).build();
+        streamingChatModel = OpenAiStreamingChatModel.builder().apiKey(apiKey).baseUrl("https://api.deepseek.com").modelName("deepseek-flash").timeout(Duration.ofSeconds(60)).logRequests(false).logResponses(false).build();
     }
 }

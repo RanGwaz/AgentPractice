@@ -7,17 +7,6 @@ const workflowSteps = [
   { title: '指标结果', description: '查看计算结果' },
 ]
 
-const designSections = [
-  { key: 'businessPurpose', label: '业务目的' },
-  { key: 'triggerCondition', label: '触发条件' },
-  { key: 'triggerTiming', label: '触发时机' },
-  { key: 'reportingFrequency', label: '上报频率' },
-  { key: 'reportingChannel', label: '上报渠道' },
-  { key: 'eventParameters', label: '事件字段' },
-  { key: 'privacyRequirements', label: '隐私处理' },
-  { key: 'relatedMetrics', label: '关联指标' },
-]
-
 const propertyLabels = {
   vin: '车辆 VIN',
   vehicleVin: '车辆 VIN',
@@ -37,22 +26,133 @@ function formatTime(value) {
   return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(date)
 }
 
-function DesignPreview({ design }) {
-  if (!design) return null
-  return <section className="preview-section">
-    <div className="preview-heading">
-      <div>
-        <span className="eyebrow">点位设计</span>
-        <h3>{design.eventName || '事件设计'}</h3>
-      </div>
-      <span className="event-code">{design.eventCode}</span>
-    </div>
-    <div className="design-grid">
-      {designSections.map((item) => <article className="design-item" key={item.key}>
-        <h4>{item.label}</h4>
-        <p>{design[item.key] || '待确认'}</p>
-      </article>)}
-    </div>
+function readPartialJsonString(source, key) {
+  const keyPosition = source.indexOf(`"${key}"`)
+  if (keyPosition < 0) return ''
+  const colonPosition = source.indexOf(':', keyPosition + key.length + 2)
+  if (colonPosition < 0) return ''
+  let valuePosition = colonPosition + 1
+  while (/\s/.test(source[valuePosition] || '')) valuePosition += 1
+  if (source[valuePosition] !== '"') return ''
+  let escaped = false
+  let rawValue = ''
+  for (let index = valuePosition + 1; index < source.length; index += 1) {
+    const character = source[index]
+    if (escaped) {
+      rawValue += character
+      escaped = false
+    } else if (character === '\\') {
+      rawValue += character
+      escaped = true
+    } else if (character === '"') {
+      return decodePartialJsonString(rawValue)
+    } else {
+      rawValue += character
+    }
+  }
+  return decodePartialJsonString(escaped ? rawValue.slice(0, -1) : rawValue)
+}
+
+function decodePartialJsonString(value) {
+  try {
+    return JSON.parse(`"${value}"`)
+  } catch {
+    return value.replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\t/g, '\t').replace(/\\"/g, '"').replace(/\\\\/g, '\\')
+  }
+}
+
+function extractPartialDesign(source) {
+  if (!source) return null
+  return Object.fromEntries([
+    'eventCode', 'eventName', 'businessPurpose', 'triggerCondition', 'triggerTiming',
+    'reportingFrequency', 'reportingChannel', 'eventParameters', 'privacyRequirements', 'relatedMetrics',
+  ].map((key) => [key, readPartialJsonString(source, key)]))
+}
+
+function normalizeDatabaseType(type, meaning) {
+  const value = `${type || ''} ${meaning || ''}`.toLowerCase()
+  if (/timestamp|datetime|日期|时间/.test(value)) return 'TIMESTAMP'
+  if (/boolean|bool|布尔/.test(value)) return 'BOOLEAN'
+  if (/integer|int|long|整数|次数|计数/.test(value)) return 'INTEGER'
+  if (/decimal|double|float|number|numeric|数字|数值|小数|电量|金额|时长/.test(value)) return 'DECIMAL'
+  if (/json|对象|数组/.test(value)) return 'JSON'
+  return 'VARCHAR'
+}
+
+function parseEventFields(value, isStreaming) {
+  if (!value) return []
+  return value.split(/\r?\n|[；;]+/).map((line) => line.trim()).filter(Boolean).map((line) => {
+    const columns = line.split(/\s*[|｜]\s*/).map((column) => column.trim())
+    if (columns.length >= 4 && (!isStreaming || columns.length >= 5)) {
+      return {
+        name: columns[0].replace(/^[\s•*-]+/, ''),
+        type: normalizeDatabaseType(columns[1], columns[3]),
+        required: columns[2] || '待确认',
+        meaning: columns[3] || '待确认',
+        privacy: columns[4] || '—',
+      }
+    }
+    if (isStreaming) return null
+    const match = line.match(/^([^（(：:]+)\s*(?:[（(]([^）)]+)[）)])?\s*[:：]?\s*(.*)$/)
+    if (!match) return { name: line, type: 'VARCHAR', required: '待确认', meaning: '待确认', privacy: '—' }
+    const details = (match[2] || match[3] || '').split(/[，,]/).map((part) => part.trim()).filter(Boolean)
+    const type = details[0] || ''
+    const required = details.find((part) => /必填|选填|required|optional/i.test(part)) || '待确认'
+    const meaning = details.filter((part) => part !== type && part !== required).join('，') || match[3] || '待确认'
+    const privacy = /敏感|脱敏|加密|隐私/.test(meaning) ? meaning : '—'
+    return { name: match[1].trim(), type: normalizeDatabaseType(type, meaning), required, meaning, privacy }
+  }).filter(Boolean)
+}
+
+function formatElapsed(milliseconds) {
+  if (milliseconds == null) return ''
+  const seconds = Math.max(1, Math.round(milliseconds / 1000))
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  const remainingSeconds = seconds % 60
+  return remainingSeconds ? `${minutes} 分 ${remainingSeconds} 秒` : `${minutes} 分钟`
+}
+
+function parseSseFrame(frame) {
+  let eventName = 'message'
+  const dataLines = []
+  frame.split('\n').forEach((line) => {
+    if (line.startsWith('event:')) eventName = line.slice(6).trim()
+    if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''))
+  })
+  return { eventName, data: dataLines.join('\n') }
+}
+
+function DesignDocument({ design, streamText, isStreaming, completedAt, elapsedMilliseconds }) {
+  const currentDesign = design || extractPartialDesign(streamText) || {}
+  const eventFields = parseEventFields(currentDesign.eventParameters, isStreaming)
+  const triggerRows = [
+    ['触发条件', currentDesign.triggerCondition],
+    ['触发时机', currentDesign.triggerTiming],
+    ['上报频率', currentDesign.reportingFrequency],
+    ['上报渠道', currentDesign.reportingChannel],
+  ].filter((row) => row[1])
+  const hasContent = currentDesign.eventName || currentDesign.eventCode || currentDesign.businessPurpose || triggerRows.length || eventFields.length || currentDesign.privacyRequirements || currentDesign.relatedMetrics
+  if (!hasContent && !completedAt) return <section className="design-document" aria-live="polite" />
+  return <section className={`design-document ${isStreaming ? 'is-streaming' : ''}`} aria-live="polite">
+    <article className="document-page">
+      {(currentDesign.eventName || currentDesign.eventCode) && <header className="document-title">
+        {currentDesign.eventName && <h2>{currentDesign.eventName}</h2>}
+        {currentDesign.eventCode && <code>{currentDesign.eventCode}</code>}
+      </header>}
+      {currentDesign.businessPurpose && <section className="document-section"><h3>业务目的</h3><p>{currentDesign.businessPurpose}</p></section>}
+      {triggerRows.length > 0 && <section className="document-section"><h3>触发与上报</h3><dl className="document-details">{triggerRows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>}
+      {eventFields.length > 0 && <section className="document-section"><h3>事件字段</h3>
+        <div className="field-table-wrap"><table className="field-table"><thead><tr><th>字段名</th><th>数据库类型</th><th>必填</th><th>字段含义</th><th>隐私处理</th></tr></thead><tbody>
+          {eventFields.map((field, index) => <tr key={`${field.name}-${index}`}><td><code>{field.name}</code></td><td><code className="type-badge">{field.type}</code></td><td>{field.required}</td><td>{field.meaning}</td><td>{field.privacy}</td></tr>)}
+        </tbody></table></div>
+      </section>}
+      {currentDesign.privacyRequirements && <section className="document-section"><h3>隐私处理</h3><p>{currentDesign.privacyRequirements}</p></section>}
+      {currentDesign.relatedMetrics && <section className="document-section"><h3>关联指标</h3><p>{currentDesign.relatedMetrics}</p></section>}
+      {design && <p className="document-storage-note">注：字段类型为建议类型；当前日志属性统一存入 event_logs.payload_json（CLOB）。</p>}
+      {isStreaming && hasContent && <span className="typing-cursor" aria-hidden="true" />}
+    </article>
+    {completedAt && <div className="document-meta">完成于 {new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' }).format(completedAt)} <span>·</span> 处理时长 {formatElapsed(elapsedMilliseconds)}</div>}
   </section>
 }
 
@@ -147,6 +247,9 @@ export default function App() {
   const [dataDictionary, setDataDictionary] = useState('')
   const [eventScript, setEventScript] = useState('')
   const [designResult, setDesignResult] = useState(null)
+  const [designDraftText, setDesignDraftText] = useState('')
+  const [designCompletedAt, setDesignCompletedAt] = useState(null)
+  const [designElapsedMilliseconds, setDesignElapsedMilliseconds] = useState(null)
   const [translationResult, setTranslationResult] = useState(null)
   const [ingestionResult, setIngestionResult] = useState(null)
   const [metricResult, setMetricResult] = useState(null)
@@ -173,12 +276,69 @@ export default function App() {
 
   async function submitDesign(event) {
     event.preventDefault()
-    const result = await request('design', { sceneDescription, metricRequirements, dataDictionary })
-    if (!result) return
-    setDesignResult(result)
-    setTranslationResult(null)
-    setIngestionResult(null)
-    setMetricResult(null)
+    const startedAt = performance.now()
+    let receivedText = ''
+    let finalDesign = null
+    setBusy(true)
+    setError('')
+    setDesignResult(null)
+    setDesignDraftText('')
+    setDesignCompletedAt(null)
+    setDesignElapsedMilliseconds(null)
+    try {
+      const response = await fetch('/api/v1/tracking/design/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sceneDescription, metricRequirements, dataDictionary }),
+      })
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}))
+        throw new Error(result.message || `请求失败（${response.status}）`)
+      }
+      if (!response.body) throw new Error('浏览器不支持流式响应。')
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let pending = ''
+      let streamError = ''
+      function consumeFrame(frame) {
+        if (!frame.trim()) return
+        const message = parseSseFrame(frame)
+        if (message.eventName === 'token') {
+          receivedText += message.data
+          setDesignDraftText(receivedText)
+        } else if (message.eventName === 'complete') {
+          finalDesign = JSON.parse(message.data)
+          setDesignResult(finalDesign)
+          setDesignCompletedAt(new Date())
+          setDesignElapsedMilliseconds(performance.now() - startedAt)
+          setTranslationResult(null)
+          setIngestionResult(null)
+          setMetricResult(null)
+        } else if (message.eventName === 'error') {
+          streamError = message.data || '点位设计生成失败。'
+        }
+      }
+      while (true) {
+        const { value, done } = await reader.read()
+        pending += decoder.decode(value || new Uint8Array(), { stream: !done }).replace(/\r\n/g, '\n')
+        let frameEnd = pending.indexOf('\n\n')
+        while (frameEnd >= 0) {
+          consumeFrame(pending.slice(0, frameEnd))
+          pending = pending.slice(frameEnd + 2)
+          frameEnd = pending.indexOf('\n\n')
+        }
+        if (done) {
+          if (pending.trim()) consumeFrame(pending)
+          break
+        }
+      }
+      if (streamError) throw new Error(streamError)
+      if (!finalDesign) throw new Error('模型流已结束，但没有收到完整设计。')
+    } catch (requestError) {
+      setError(requestError.message || '请求失败，请确认服务已启动。')
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function submitTranslation(event) {
@@ -219,6 +379,9 @@ export default function App() {
     setDataDictionary('')
     setEventScript('')
     setDesignResult(null)
+    setDesignDraftText('')
+    setDesignCompletedAt(null)
+    setDesignElapsedMilliseconds(null)
     setTranslationResult(null)
     setIngestionResult(null)
     setMetricResult(null)
@@ -228,6 +391,9 @@ export default function App() {
     setter(value)
     setActiveStep(0)
     setDesignResult(null)
+    setDesignDraftText('')
+    setDesignCompletedAt(null)
+    setDesignElapsedMilliseconds(null)
     setTranslationResult(null)
     setIngestionResult(null)
     setMetricResult(null)
@@ -259,23 +425,25 @@ export default function App() {
           <span className="step-copy"><strong>{step.title}</strong><small>{step.description}</small></span>
         </button>)}
       </nav>
-      <section className="work-card">
-        {activeStep === 0 && <>
-          <div className="section-heading">
-            <div><span className="eyebrow">第 1 步</span><h2>描述要采集的业务事件</h2></div>
-          </div>
-          <form onSubmit={submitDesign}>
-            <label>业务场景<textarea required value={sceneDescription} onChange={(event) => editDesignInput(setSceneDescription, event.target.value)} placeholder="说明什么动作会发生、何时上报、需要记录哪些车辆或用户字段" /></label>
-            <label>需要查看的指标<textarea required value={metricRequirements} onChange={(event) => editDesignInput(setMetricRequirements, event.target.value)} placeholder="例如：事件次数、数值总和、平均时长" /></label>
-            <label>字段说明 <span>可选</span><textarea value={dataDictionary} onChange={(event) => editDesignInput(setDataDictionary, event.target.value)} placeholder="字段名、类型、业务含义和单位" /></label>
-            <div className="form-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? '正在生成…' : '生成点位设计'}</button></div>
-          </form>
-          {designResult && <>
-            <DesignPreview design={designResult.eventDesign} />
-            <div className="result-note">{designResult.complete ? '设计字段齐全' : `还有 ${designResult.missingFields?.length || 0} 项需要确认`}</div>
-            <div className="form-actions"><button className="primary-button" disabled={!designResult.complete} onClick={() => setActiveStep(1)} type="button">继续：生成日志</button></div>
-          </>}
-        </>}
+      <section className={`work-card ${activeStep === 0 ? 'design-work-card' : ''}`}>
+        {activeStep === 0 && <div className="design-workspace">
+          <aside className="design-input-panel">
+            <div className="section-heading">
+              <div><span className="eyebrow">第 1 步</span><h2>设计输入</h2></div>
+            </div>
+            <form onSubmit={submitDesign}>
+              <label>业务场景<textarea required value={sceneDescription} onChange={(event) => editDesignInput(setSceneDescription, event.target.value)} placeholder="说明业务动作、触发时间和需要采集的车辆或用户字段" /></label>
+              <label>指标需求<textarea required value={metricRequirements} onChange={(event) => editDesignInput(setMetricRequirements, event.target.value)} placeholder="例如：完成次数、充入电量总和、平均时长" /></label>
+              <label>数据字典 <span>可选</span><textarea value={dataDictionary} onChange={(event) => editDesignInput(setDataDictionary, event.target.value)} placeholder="字段名、类型、业务含义和单位" /></label>
+              <div className="form-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? '正在生成…' : '生成设计文档'}</button></div>
+            </form>
+            {designResult && <div className="design-next-step">
+              <div className="result-note">{designResult.complete ? '设计字段齐全' : `还有 ${designResult.missingFields?.length || 0} 项需要确认`}</div>
+              <button className="primary-button" disabled={!designResult.complete} onClick={() => setActiveStep(1)} type="button">继续：生成日志</button>
+            </div>}
+          </aside>
+          <DesignDocument design={designResult?.eventDesign} streamText={designDraftText} isStreaming={busy} completedAt={designCompletedAt} elapsedMilliseconds={designElapsedMilliseconds} />
+        </div>}
         {activeStep === 1 && <>
           <div className="section-heading">
             <div><span className="eyebrow">第 2 步</span><h2>把事件脚本整理成日志</h2></div>

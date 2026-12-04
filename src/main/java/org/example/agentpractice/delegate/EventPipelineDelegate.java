@@ -12,8 +12,10 @@ import org.example.agentpractice.service.EventDesignService;
 import org.example.agentpractice.service.EventIngestionService;
 import org.example.agentpractice.service.EventScriptTranslationService;
 import org.example.agentpractice.service.MetricCalculationService;
+import java.io.IOException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @Component
 public class EventPipelineDelegate {
@@ -34,6 +36,23 @@ public class EventPipelineDelegate {
      */
     public EventDesignVo design(EventDesignParam param) {
         return eventDesignService.design(param);
+    }
+    /**
+     * 编排点位设计的模型流式生成并转发服务端事件。
+     *
+     * @param param 点位设计请求
+     * @return 点位设计流
+     */
+    public SseEmitter designStream(EventDesignParam param) {
+        SseEmitter emitter = new SseEmitter(90000L);
+        eventDesignService.designStream(param, token -> sendStreamEvent(emitter, "token", token), design -> {
+            sendStreamEvent(emitter, "complete", design);
+            emitter.complete();
+        }, exception -> {
+            sendStreamEvent(emitter, "error", exception.getMessage());
+            emitter.complete();
+        });
+        return emitter;
     }
     /**
      * 调用脚本转日志服务。
@@ -61,5 +80,19 @@ public class EventPipelineDelegate {
      */
     public MetricCalculateVo calculate(MetricCalculateParam param) {
         return metricCalculationService.calculate(param);
+    }
+    /**
+     * 发送一个服务端事件；客户端断开时结束该响应。
+     *
+     * @param emitter 当前流式响应
+     * @param eventName 事件名称
+     * @param data 事件数据
+     */
+    private void sendStreamEvent(SseEmitter emitter, String eventName, Object data) {
+        try {
+            emitter.send(SseEmitter.event().name(eventName).data(data));
+        } catch (IOException exception) {
+            emitter.completeWithError(exception);
+        }
     }
 }

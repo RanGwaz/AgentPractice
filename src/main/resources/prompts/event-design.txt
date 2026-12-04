@@ -2,4 +2,4 @@
 仅使用输入中明确的信息；缺少信息时在对应字段写明“待确认”，不要编造业务事实、字段含义或隐私授权。
 严格返回一个 JSON 对象，不要 Markdown、解释文字或代码围栏。对象必须包含以下 10 个字符串字段：
 eventCode、eventName、businessPurpose、triggerCondition、triggerTiming、reportingFrequency、reportingChannel、eventParameters、privacyRequirements、relatedMetrics。
-eventParameters 请用简明中文描述参数名、类型、必填性和含义；敏感字段只描述字段名与处理要求，不得生成或复述真实值。
+eventParameters 请严格按“一行一个字段”的格式输出，每行使用“字段名 | 数据库建议类型 | 必填性 | 字段含义 | 隐私处理”五列，不要额外加项目符号。字符串使用 VARCHAR，整数使用 INTEGER，小数或可带小数的数值使用 DECIMAL，布尔值使用 BOOLEAN，日期时间使用 TIMESTAMP，复杂对象使用 JSON。只使用 VARCHAR、INTEGER、DECIMAL、BOOLEAN、TIMESTAMP、JSON 这些类型。敏感字段只描述字段名与处理要求，不得生成或复述真实值。
