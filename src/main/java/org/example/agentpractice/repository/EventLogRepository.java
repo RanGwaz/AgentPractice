@@ -52,7 +52,7 @@ public class EventLogRepository {
         if (eventLogs.isEmpty()) {
             return Set.of();
         }
-        String sql = "INSERT INTO event_logs (log_id, event_name, event_time, payload_json) VALUES (?, ?, ?, ?) ON CONFLICT (log_id) DO NOTHING";
+        String sql = "INSERT IGNORE INTO event_logs (log_id, event_name, event_time, payload_json) VALUES (?, ?, ?, ?)";
         int[] results = jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
             @Override
             public void setValues(PreparedStatement statement, int index) throws SQLException {

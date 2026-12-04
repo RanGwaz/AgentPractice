@@ -1,0 +1,96 @@
+package org.example.agentpractice;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.example.agentpractice.config.DeepSeekChatModelProvider;
+import org.example.agentpractice.delegate.EventPipelineDelegate;
+import org.example.agentpractice.dto.EventDesignParam;
+import org.example.agentpractice.dto.EventDesignVo;
+import org.example.agentpractice.dto.EventLogIngestParam;
+import org.example.agentpractice.dto.EventLogIngestVo;
+import org.example.agentpractice.dto.EventLogParam;
+import org.example.agentpractice.dto.EventScriptTranslateParam;
+import org.example.agentpractice.dto.EventScriptTranslationVo;
+import org.example.agentpractice.dto.MetricCalculateParam;
+import org.example.agentpractice.dto.MetricCalculateVo;
+import org.example.agentpractice.repository.EventLogRepository;
+import org.example.agentpractice.service.PromptedLlmService;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+
+@SpringBootTest
+@ActiveProfiles("test")
+public class EventPipelineFlowTest {
+    @Autowired
+    private EventPipelineDelegate eventPipelineDelegate;
+    @Autowired
+    private EventLogRepository eventLogRepository;
+    @Autowired
+    private ObjectMapper objectMapper;
+    @MockitoBean
+    private DeepSeekChatModelProvider deepSeekChatModelProvider;
+    @MockitoBean
+    private PromptedLlmService promptedLlmService;
+
+    /**
+     * 用虚构模型响应完整走通设计、转译、入库和指标计算。
+     * @throws Exception 测试数据无法转换时抛出
+     */
+    @Test
+    @DisplayName("四阶段串联：日志去重入库后准确计算三项指标")
+    public void shouldRunAllFourStagesWithSyntheticData() throws Exception {
+        String designResponse = """
+                {"eventCode":"synthetic_action_v1","eventName":"synthetic_action","businessPurpose":"虚构流程演示","triggerCondition":"合成动作完成","triggerTiming":"动作完成后","reportingFrequency":"每次","reportingChannel":"sample","eventParameters":"amount 为数字","privacyRequirements":"不包含个人数据","relatedMetrics":"事件数、总和、平均值"}
+                """;
+        String translationResponse = """
+                {"eventLogs":[{"logId":"synthetic-log-001","eventName":"synthetic_action","eventTime":"2000-01-01T00:00:00Z","properties":{"amount":8}},{"logId":"synthetic-log-002","eventName":"synthetic_action","eventTime":"2000-01-01T00:01:00Z","properties":{"amount":12}}]}
+                """;
+        String metricResponse = """
+                {"metrics":[{"metricName":"合成事件数","eventName":"synthetic_action","operation":"COUNT","fieldName":"","startTime":"","endTime":"","filterField":"","filterValue":""},{"metricName":"合成数值总和","eventName":"synthetic_action","operation":"SUM","fieldName":"amount","startTime":"","endTime":"","filterField":"","filterValue":""},{"metricName":"合成数值平均值","eventName":"synthetic_action","operation":"AVG","fieldName":"amount","startTime":"","endTime":"","filterField":"","filterValue":""}]}
+                """;
+        when(promptedLlmService.generate(eq("event-design.txt"), any())).thenReturn(designResponse);
+        when(promptedLlmService.generate(eq("event-script-translation.txt"), any())).thenReturn(translationResponse);
+        when(promptedLlmService.generate(eq("metric-planning.txt"), any())).thenReturn(metricResponse);
+        EventDesignParam designParam = objectMapper.readValue("""
+                {"sceneDescription":"虚构的合成动作完成场景","metricRequirements":"统计事件数、amount 总和和平均值","dataDictionary":"amount: 数字"}
+                """, EventDesignParam.class);
+        EventDesignVo design = eventPipelineDelegate.design(designParam);
+        assertTrue(design.isComplete());
+        assertEquals(10, design.getPresentFieldCount());
+        EventScriptTranslateParam translateParam = objectMapper.readValue(objectMapper.writeValueAsString(Map.of("eventScript", "虚构脚本：合成动作完成后输出日志", "eventDesign", design.getEventDesign())), EventScriptTranslateParam.class);
+        EventScriptTranslationVo translation = eventPipelineDelegate.translate(translateParam);
+        assertEquals(2, translation.getGeneratedCount());
+        assertEquals("未入库，仅返回转换结果", translation.getPersistenceState());
+        assertTrue(eventLogRepository.findExistingIds(translation.getEventLogs().stream().map(EventLogParam::getLogId).toList()).isEmpty());
+        List<EventLogParam> submittedLogs = new ArrayList<>(translation.getEventLogs());
+        submittedLogs.add(translation.getEventLogs().get(0));
+        EventLogIngestParam ingestParam = objectMapper.readValue(objectMapper.writeValueAsString(Map.of("eventLogs", submittedLogs)), EventLogIngestParam.class);
+        EventLogIngestVo ingestion = eventPipelineDelegate.ingest(ingestParam);
+        assertEquals(3, ingestion.getReceivedCount());
+        assertEquals(2, ingestion.getStoredCount());
+        assertEquals(1, ingestion.getDuplicateCount());
+        assertEquals(0, ingestion.getRejectedCount());
+        assertEquals(2, eventLogRepository.findExistingIds(translation.getEventLogs().stream().map(EventLogParam::getLogId).toList()).size());
+        MetricCalculateParam metricParam = objectMapper.readValue("""
+                {"metricRequirements":"计算 synthetic_action 事件数、amount 总和、amount 平均值"}
+                """, MetricCalculateParam.class);
+        MetricCalculateVo metrics = eventPipelineDelegate.calculate(metricParam);
+        assertEquals(3, metrics.getMetricCount());
+        assertEquals("2", metrics.getResults().get(0).getValue());
+        assertEquals("20", metrics.getResults().get(1).getValue());
+        assertEquals("10", metrics.getResults().get(2).getValue());
+        assertFalse(metrics.getResults().stream().anyMatch(result -> "指标计划无效".equals(result.getState())));
+    }
+}

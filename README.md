@@ -22,6 +22,16 @@ npm run dev
 
 打开 Vite 输出的地址，默认是 `http://localhost:5173`。前端通过开发代理将 `/api` 请求转到 Spring Boot 的 `8080` 端口。
 
+## 运行四阶段流程 UT
+
+在项目根目录执行：
+
+```bash
+mvn -Dtest=EventPipelineFlowTest test
+```
+
+该测试用 Mockito 模拟模型响应、用内存 H2 保存日志，不调用 DeepSeek，也不需要读取 `config.json`。它会验证两条日志入库、同批重复项去重，并得到 `COUNT=2`、`SUM=20`、`AVG=10`。
+
 ## 四阶段流程
 
 1. `POST /api/v1/tracking/design`：输入场景描述、指标需求和可选数据字典。模型生成点位设计，服务检查十个字段是否齐全。
