@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const workflowSteps = [
   { title: '点位设计', description: '描述场景与指标' },
@@ -123,36 +123,140 @@ function parseSseFrame(frame) {
   return { eventName, data: dataLines.join('\n') }
 }
 
-function DesignDocument({ design, streamText, isStreaming, completedAt, elapsedMilliseconds }) {
-  const currentDesign = design || extractPartialDesign(streamText) || {}
-  const eventFields = parseEventFields(currentDesign.eventParameters, isStreaming)
-  const triggerRows = [
-    ['触发条件', currentDesign.triggerCondition],
-    ['触发时机', currentDesign.triggerTiming],
-    ['上报频率', currentDesign.reportingFrequency],
-    ['上报渠道', currentDesign.reportingChannel],
+function escapeMarkdownCell(value) {
+  return String(value || '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
+}
+
+function sampleValueForType(type) {
+  if (type === 'INTEGER' || type === 'DECIMAL') return 0
+  if (type === 'BOOLEAN') return false
+  if (type === 'JSON') return {}
+  if (type === 'TIMESTAMP') return 'ISO-8601'
+  return '<VARCHAR>'
+}
+
+function formatDesignMarkdown(design, isStreaming) {
+  const fields = parseEventFields(design.eventParameters, isStreaming)
+  const sections = []
+  if (design.eventName) sections.push(`# ${design.eventName}`)
+  if (design.eventCode) sections.push(`事件编码：\`${design.eventCode}\``)
+  if (design.businessPurpose) sections.push(`## 业务目的\n${design.businessPurpose}`)
+  const reportingRows = [
+    ['触发条件', design.triggerCondition],
+    ['触发时机', design.triggerTiming],
+    ['上报频率', design.reportingFrequency],
+    ['上报渠道', design.reportingChannel],
   ].filter((row) => row[1])
-  const hasContent = currentDesign.eventName || currentDesign.eventCode || currentDesign.businessPurpose || triggerRows.length || eventFields.length || currentDesign.privacyRequirements || currentDesign.relatedMetrics
-  if (!hasContent && !completedAt) return <section className="design-document" aria-live="polite" />
-  return <section className={`design-document ${isStreaming ? 'is-streaming' : ''}`} aria-live="polite">
-    <article className="document-page">
-      {(currentDesign.eventName || currentDesign.eventCode) && <header className="document-title">
-        {currentDesign.eventName && <h2>{currentDesign.eventName}</h2>}
-        {currentDesign.eventCode && <code>{currentDesign.eventCode}</code>}
-      </header>}
-      {currentDesign.businessPurpose && <section className="document-section"><h3>业务目的</h3><p>{currentDesign.businessPurpose}</p></section>}
-      {triggerRows.length > 0 && <section className="document-section"><h3>触发与上报</h3><dl className="document-details">{triggerRows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl></section>}
-      {eventFields.length > 0 && <section className="document-section"><h3>事件字段</h3>
-        <div className="field-table-wrap"><table className="field-table"><thead><tr><th>字段名</th><th>数据库类型</th><th>必填</th><th>字段含义</th><th>隐私处理</th></tr></thead><tbody>
-          {eventFields.map((field, index) => <tr key={`${field.name}-${index}`}><td><code>{field.name}</code></td><td><code className="type-badge">{field.type}</code></td><td>{field.required}</td><td>{field.meaning}</td><td>{field.privacy}</td></tr>)}
-        </tbody></table></div>
-      </section>}
-      {currentDesign.privacyRequirements && <section className="document-section"><h3>隐私处理</h3><p>{currentDesign.privacyRequirements}</p></section>}
-      {currentDesign.relatedMetrics && <section className="document-section"><h3>关联指标</h3><p>{currentDesign.relatedMetrics}</p></section>}
-      {design && <p className="document-storage-note">注：字段类型为建议类型；当前日志属性统一存入 event_logs.payload_json（CLOB）。</p>}
-      {isStreaming && hasContent && <span className="typing-cursor" aria-hidden="true" />}
-    </article>
-    {completedAt && <div className="document-meta">完成于 {new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' }).format(completedAt)} <span>·</span> 处理时长 {formatElapsed(elapsedMilliseconds)}</div>}
+  if (reportingRows.length) sections.push(`## 触发与上报\n| 项目 | 设计说明 |\n| --- | --- |\n${reportingRows.map((row) => `| ${row[0]} | ${escapeMarkdownCell(row[1])} |`).join('\n')}`)
+  if (fields.length) {
+    const fieldRows = fields.map((field) => `| \`${escapeMarkdownCell(field.name)}\` | \`${field.type}\` | ${escapeMarkdownCell(field.required)} | ${escapeMarkdownCell(field.meaning)} | ${escapeMarkdownCell(field.privacy)} |`).join('\n')
+    sections.push(`## 事件字段\n| 字段名 | 数据库类型 | 必填 | 字段含义 | 隐私处理 |\n| --- | --- | --- | --- | --- |\n${fieldRows}`)
+    const properties = Object.fromEntries(fields.map((field) => [field.name, sampleValueForType(field.type)]))
+    const sampleLog = { eventName: design.eventCode || '<event_code>', eventTime: 'ISO-8601', properties }
+    sections.push(`## 日志结构示例\n\`\`\`json\n${JSON.stringify(sampleLog, null, 2)}\n\`\`\``)
+  }
+  if (design.privacyRequirements) sections.push(`## 隐私处理\n${design.privacyRequirements}`)
+  if (design.relatedMetrics) sections.push(`## 关联指标\n${design.relatedMetrics}`)
+  return sections.join('\n\n')
+}
+
+function renderInlineMarkdown(text, key) {
+  return String(text).split(/(`[^`]+`|\*\*[^*]+\*\*)/g).map((part, index) => {
+    if (part.startsWith('`') && part.endsWith('`')) return <code key={`${key}-${index}`}>{part.slice(1, -1)}</code>
+    if (part.startsWith('**') && part.endsWith('**')) return <strong key={`${key}-${index}`}>{part.slice(2, -2)}</strong>
+    return part
+  })
+}
+
+function splitMarkdownTableRow(line) {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map((cell) => cell.replace(/\\\|/g, '|').trim())
+}
+
+function MarkdownOutput({ markdown, isStreaming }) {
+  const lines = markdown.split('\n')
+  const blocks = []
+  let index = 0
+  while (index < lines.length) {
+    const line = lines[index].trim()
+    if (!line) {
+      index += 1
+      continue
+    }
+    if (line.startsWith('```')) {
+      const language = line.slice(3).trim()
+      const codeLines = []
+      index += 1
+      while (index < lines.length && !lines[index].trim().startsWith('```')) codeLines.push(lines[index++])
+      index += 1
+      blocks.push(<pre className="markdown-code" key={`code-${index}`}><code data-language={language}>{codeLines.join('\n')}</code></pre>)
+      continue
+    }
+    const heading = line.match(/^(#{1,3})\s+(.+)$/)
+    if (heading) {
+      const Heading = `h${heading[1].length}`
+      blocks.push(<Heading key={`heading-${index}`}>{renderInlineMarkdown(heading[2], `heading-${index}`)}</Heading>)
+      index += 1
+      continue
+    }
+    if (line.startsWith('|') && index + 1 < lines.length && /^\|?\s*:?-{3,}/.test(lines[index + 1].trim())) {
+      const headers = splitMarkdownTableRow(line)
+      index += 2
+      const rows = []
+      while (index < lines.length && lines[index].trim().startsWith('|')) rows.push(splitMarkdownTableRow(lines[index++]))
+      blocks.push(<div className="markdown-table-scroller" key={`table-${index}`}><table className="markdown-table"><thead><tr>{headers.map((cell, cellIndex) => <th key={cellIndex}>{renderInlineMarkdown(cell, `th-${index}-${cellIndex}`)}</th>)}</tr></thead><tbody>{rows.map((row, rowIndex) => <tr key={rowIndex}>{headers.map((header, cellIndex) => <td key={cellIndex}>{renderInlineMarkdown(row[cellIndex] || '', `td-${index}-${rowIndex}-${cellIndex}`)}</td>)}</tr>)}</tbody></table></div>)
+      continue
+    }
+    if (/^[-*]\s+/.test(line)) {
+      const items = []
+      while (index < lines.length && /^\s*[-*]\s+/.test(lines[index])) items.push(lines[index++].replace(/^\s*[-*]\s+/, ''))
+      blocks.push(<ul key={`list-${index}`}>{items.map((item, itemIndex) => <li key={itemIndex}>{renderInlineMarkdown(item, `li-${index}-${itemIndex}`)}</li>)}</ul>)
+      continue
+    }
+    const paragraph = [line]
+    index += 1
+    while (index < lines.length && lines[index].trim() && !/^(#{1,3}\s|```|\|)/.test(lines[index].trim())) paragraph.push(lines[index++].trim())
+    blocks.push(<p key={`paragraph-${index}`}>{renderInlineMarkdown(paragraph.join(' '), `paragraph-${index}`)}</p>)
+  }
+  return <div className={`markdown-output ${isStreaming ? 'is-streaming' : ''}`}>{blocks}{isStreaming && markdown && <span className="typing-cursor" aria-hidden="true" />}</div>
+}
+
+function DesignDocument({ design, streamText, isStreaming, completedAt, elapsedMilliseconds, onRegenerate, canRegenerate, onContinue }) {
+  const [copied, setCopied] = useState(false)
+  const contentRef = useRef(null)
+  const currentDesign = design || extractPartialDesign(streamText) || {}
+  const markdown = formatDesignMarkdown(currentDesign, isStreaming)
+  useEffect(() => {
+    if (isStreaming && contentRef.current) contentRef.current.scrollTo({ top: contentRef.current.scrollHeight, behavior: 'smooth' })
+  }, [markdown, isStreaming])
+  async function copyMarkdown() {
+    if (!markdown || !navigator.clipboard) return
+    try {
+      await navigator.clipboard.writeText(markdown)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    } catch {
+      setCopied(false)
+    }
+  }
+  const status = isStreaming ? '生成中' : design?.complete ? '已完成' : design ? '待补充' : '待生成'
+  return <section className="design-document">
+    <header className="output-toolbar">
+      <div className="output-title"><h2>AI 埋点方案生成区</h2><span className={`output-status ${isStreaming ? 'is-generating' : design ? 'is-complete' : ''}`}>{status}</span></div>
+      <div className="output-actions">
+        <button type="button" disabled={!markdown} onClick={copyMarkdown}>{copied ? '已复制' : '一键复制'}</button>
+        <button type="button" disabled={!canRegenerate || isStreaming} onClick={onRegenerate}>重新生成</button>
+      </div>
+    </header>
+    <div className="output-content" ref={contentRef} aria-live="polite">
+      {markdown ? <MarkdownOutput markdown={markdown} isStreaming={isStreaming} /> : isStreaming ? <div className="output-starting"><span className="typing-cursor" /></div> : <div className="output-empty"><span className="empty-sparkle">✦</span><p>填写左侧场景与需求，生成埋点方案。</p></div>}
+    </div>
+    <footer className="output-footer">
+      <div className="output-footer-copy">
+        <span>生成报文仅用于当前预览，确认入库后将落库归档。</span>
+        {completedAt && <small>完成于 {new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' }).format(completedAt)} · 处理时长 {formatElapsed(elapsedMilliseconds)}</small>}
+      </div>
+      {design?.complete && <button className="primary-button" type="button" onClick={onContinue}>下一步：日志预览</button>}
+    </footer>
   </section>
 }
 
@@ -253,6 +357,7 @@ export default function App() {
   const [translationResult, setTranslationResult] = useState(null)
   const [ingestionResult, setIngestionResult] = useState(null)
   const [metricResult, setMetricResult] = useState(null)
+  const designFormRef = useRef(null)
 
   async function request(path, body) {
     setBusy(true)
@@ -339,6 +444,10 @@ export default function App() {
     } finally {
       setBusy(false)
     }
+  }
+
+  function regenerateDesign() {
+    designFormRef.current?.requestSubmit()
   }
 
   async function submitTranslation(event) {
@@ -431,18 +540,14 @@ export default function App() {
             <div className="section-heading">
               <div><span className="eyebrow">第 1 步</span><h2>设计输入</h2></div>
             </div>
-            <form onSubmit={submitDesign}>
+            <form ref={designFormRef} onSubmit={submitDesign}>
               <label>业务场景<textarea required value={sceneDescription} onChange={(event) => editDesignInput(setSceneDescription, event.target.value)} placeholder="说明业务动作、触发时间和需要采集的车辆或用户字段" /></label>
               <label>指标需求<textarea required value={metricRequirements} onChange={(event) => editDesignInput(setMetricRequirements, event.target.value)} placeholder="例如：完成次数、充入电量总和、平均时长" /></label>
               <label>数据字典 <span>可选</span><textarea value={dataDictionary} onChange={(event) => editDesignInput(setDataDictionary, event.target.value)} placeholder="字段名、类型、业务含义和单位" /></label>
               <div className="form-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? '正在生成…' : '生成设计文档'}</button></div>
             </form>
-            {designResult && <div className="design-next-step">
-              <div className="result-note">{designResult.complete ? '设计字段齐全' : `还有 ${designResult.missingFields?.length || 0} 项需要确认`}</div>
-              <button className="primary-button" disabled={!designResult.complete} onClick={() => setActiveStep(1)} type="button">继续：生成日志</button>
-            </div>}
           </aside>
-          <DesignDocument design={designResult?.eventDesign} streamText={designDraftText} isStreaming={busy} completedAt={designCompletedAt} elapsedMilliseconds={designElapsedMilliseconds} />
+          <DesignDocument design={designResult?.eventDesign} streamText={designDraftText} isStreaming={busy} completedAt={designCompletedAt} elapsedMilliseconds={designElapsedMilliseconds} onRegenerate={regenerateDesign} canRegenerate={Boolean(sceneDescription.trim() && metricRequirements.trim())} onContinue={() => setActiveStep(1)} />
         </div>}
         {activeStep === 1 && <>
           <div className="section-heading">
@@ -482,7 +587,6 @@ export default function App() {
         </>}
         {error && <div className="error-banner" role="alert">{error}</div>}
       </section>
-      <footer className="workspace-footer">日志明文只用于当前预览；确认入库时由服务端脱敏。</footer>
     </main>
   </div>
 }
