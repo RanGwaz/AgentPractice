@@ -7,25 +7,6 @@ const workflowSteps = [
   { title: '指标结果' },
 ]
 
-const propertyLabels = {
-  vin: '车辆 VIN',
-  vehicleVin: '车辆 VIN',
-  licensePlate: '车牌号',
-  mobile: '用户手机号',
-  phone: '用户手机号',
-  tspAccountId: 'TSP 账号',
-  chargeMode: '充电模式',
-  chargeResult: '充电结果',
-  chargedEnergyKwh: '充入电量（kWh）',
-  durationMinutes: '充电时长（分钟）',
-}
-
-function formatTime(value) {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value || '时间待确认'
-  return new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' }).format(date)
-}
-
 function readPartialJsonString(source, key) {
   const keyPosition = source.indexOf(`"${key}"`)
   if (keyPosition < 0) return ''
@@ -111,6 +92,23 @@ function formatElapsed(milliseconds) {
   const minutes = Math.floor(seconds / 60)
   const remainingSeconds = seconds % 60
   return remainingSeconds ? `${minutes} 分 ${remainingSeconds} 秒` : `${minutes} 分钟`
+}
+
+async function streamLogValue(value, onUpdate) {
+  const text = String(value ?? '')
+  const characters = Array.from(text)
+  const animatedCharacters = characters.slice(0, 120)
+  let current = ''
+  for (const character of animatedCharacters) {
+    current += character
+    onUpdate(current)
+    await new Promise((resolve) => window.setTimeout(resolve, 8))
+  }
+  if (characters.length > animatedCharacters.length) {
+    current += characters.slice(animatedCharacters.length).join('')
+    onUpdate(current)
+  }
+  return value
 }
 
 function parseSseFrame(frame) {
@@ -260,63 +258,125 @@ function DesignDocument({ design, streamText, isStreaming, completedAt, elapsedM
   </section>
 }
 
-function LogPreview({ logs, design, visibleCount, animate }) {
-  if (!logs?.length) return null
-  return <div className="log-list">
-      {logs.slice(0, visibleCount ?? logs.length).map((log, index) => <article className={`log-card ${animate ? 'log-card-enter' : ''}`} style={animate ? { animationDelay: `${Math.min(index * 70, 280)}ms` } : undefined} key={log.logId || index}>
-        <div className="log-heading">
-          <span className="log-index">{String(index + 1).padStart(2, '0')}</span>
-          <div className="log-title">
-            <strong>{design?.eventName || log.eventName}</strong>
-            <span>{formatTime(log.eventTime)}</span>
-          </div>
-          <span className="log-id">{log.logId}</span>
-        </div>
-        <dl className="property-grid">
-          {Object.entries(log.properties || {}).map(([key, value]) => <div className="property-item" key={key}>
-            <dt>{propertyLabels[key] || key}</dt>
-            <dd>{value == null || value === '' ? '—' : String(value)}</dd>
-          </div>)}
-        </dl>
-      </article>)}
+function getLogFieldType(value) {
+  if (typeof value === 'number') return '#'
+  if (typeof value === 'boolean') return 'b'
+  if (value && typeof value === 'object') return Array.isArray(value) ? '[]' : '{}'
+  return 't'
+}
+
+function formatLogTimestamp(value, timestampFormat) {
+  if (!value || timestampFormat === 'iso') return value || ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(date)
+}
+
+function renderJsonWithHighlight(jsonText) {
+  const tokenPattern = /("(?:\\.|[^"\\])*"(?=\s*:))|("(?:\\.|[^"\\])*")|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|\b(true|false|null)\b/g
+  const tokens = []
+  let lastIndex = 0
+  let match
+  while ((match = tokenPattern.exec(jsonText)) !== null) {
+    if (match.index > lastIndex) tokens.push(jsonText.slice(lastIndex, match.index))
+    const tokenClass = match[1] ? 'json-token-key' : match[2] ? 'json-token-string' : match[3] ? 'json-token-number' : 'json-token-literal'
+    tokens.push(<span className={tokenClass} key={`${match.index}-${tokenClass}`}>{match[0]}</span>)
+    lastIndex = tokenPattern.lastIndex
+  }
+  if (lastIndex < jsonText.length) tokens.push(jsonText.slice(lastIndex))
+  return tokens
+}
+
+function copyText(value) {
+  if (!navigator.clipboard) return Promise.resolve(false)
+  return navigator.clipboard.writeText(String(value ?? '')).then(() => true).catch(() => false)
+}
+
+function ExpandedLogDetail({ log, timestampFormat, tab, onTabChange }) {
+  const fields = [
+    ['logId', log.logId],
+    ['eventName', log.eventName],
+    ['eventTime', formatLogTimestamp(log.eventTime, timestampFormat)],
+    ...Object.entries(log.properties || {}),
+  ]
+  const jsonText = JSON.stringify(log, null, 2)
+  return <div className="log-detail-panel">
+    <div className="log-detail-tabs" role="tablist" aria-label="日志详情视图">
+      <button className={tab === 'table' ? 'active' : ''} onClick={() => onTabChange('table')} role="tab" aria-selected={tab === 'table'} type="button">Table</button>
+      <button className={tab === 'json' ? 'active' : ''} onClick={() => onTabChange('json')} role="tab" aria-selected={tab === 'json'} type="button">JSON</button>
+    </div>
+    {tab === 'table' ? <div className="log-fields-scroll"><table className="log-fields-table"><thead><tr><th>类型</th><th>字段名</th><th>字段值</th></tr></thead><tbody>
+      {fields.map(([name, value]) => <tr key={name}><td><span className={`log-type-icon ${getLogFieldType(value) === '#' ? 'is-number' : ''}`}>{getLogFieldType(value)}</span></td><td className="log-field-name">{name}</td><td><div className="log-field-value"><span>{typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '')}</span><button className="field-copy-button" aria-label={`复制字段 ${name}`} onClick={() => copyText(typeof value === 'object' && value !== null ? JSON.stringify(value) : value)} type="button">⧉</button></div></td></tr>)}
+    </tbody></table></div> : <pre className="log-json-detail"><code>{renderJsonWithHighlight(jsonText)}</code></pre>}
   </div>
 }
 
-function TranslationOutput({ result, design, visibleCount, isAnimating, onPrevious, onContinue }) {
-  const [viewMode, setViewMode] = useState('structured')
+function TranslationOutput({ result, logs, isAnimating, onPrevious, onContinue }) {
+  const [timestampFormat, setTimestampFormat] = useState('iso')
+  const [expandedRows, setExpandedRows] = useState(new Set())
+  const [detailTabs, setDetailTabs] = useState({})
   const [copied, setCopied] = useState(false)
   const contentRef = useRef(null)
-  const logs = result?.eventLogs || []
-  const canContinue = Boolean(result && logs.length > 0 && visibleCount >= logs.length && !isAnimating)
+  const sourceLogs = result?.eventLogs || []
+  const hitCount = sourceLogs.length
+  const allExpanded = logs.length > 0 && logs.every((log, index) => expandedRows.has(log.logId || String(index)))
+  const canContinue = Boolean(result && hitCount > 0 && logs.length >= hitCount && !isAnimating)
   useEffect(() => {
-    setViewMode('structured')
+    setExpandedRows(new Set())
+    setDetailTabs({})
+    setTimestampFormat('iso')
   }, [result])
   useEffect(() => {
     if (isAnimating && contentRef.current) contentRef.current.scrollTo({ top: contentRef.current.scrollHeight, behavior: 'smooth' })
-  }, [visibleCount, isAnimating])
-  async function copyLogs() {
-    if (!result || !navigator.clipboard) return
-    try {
-      await navigator.clipboard.writeText(JSON.stringify(result, null, 2))
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1600)
-    } catch {
-      setCopied(false)
+  }, [logs, isAnimating])
+  async function copyAllLogs() {
+    if (!result) return
+    setCopied(await copyText(JSON.stringify(result.eventLogs || [], null, 2)))
+    window.setTimeout(() => setCopied(false), 1600)
+  }
+  function toggleAllRows() {
+    if (allExpanded) {
+      setExpandedRows(new Set())
+      return
     }
+    setExpandedRows(new Set(logs.map((log, index) => log.logId || String(index))))
+  }
+  function toggleRow(key) {
+    setExpandedRows((current) => {
+      const next = new Set(current)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  function setRowTab(key, tab) {
+    setDetailTabs((current) => ({ ...current, [key]: tab }))
   }
   return <section className="work-pane output-pane">
-    <header className="pane-toolbar">
-      <div className="pane-heading"><h2>AI 模拟日志输出区</h2><span className={`output-status ${isAnimating ? 'is-generating' : result ? 'is-complete' : ''}`}>{isAnimating ? '生成中' : result ? `已生成 ${logs.length} 条事件日志` : '待生成'}</span></div>
-      <div className="output-actions">
-        <div className="view-switch" role="group" aria-label="日志显示方式">
-          <button className={viewMode === 'structured' ? 'selected' : ''} disabled={!result || isAnimating} onClick={() => setViewMode('structured')} type="button">结构化视图</button>
-          <button className={viewMode === 'json' ? 'selected' : ''} disabled={!result || isAnimating} onClick={() => setViewMode('json')} type="button">JSON 源码</button>
-        </div>
-        <button className="toolbar-button" disabled={!result} onClick={copyLogs} type="button">{copied ? '已复制' : '一键复制'}</button>
+    <header className="pane-toolbar log-stream-toolbar">
+      <div className="pane-heading"><h2>AI 模拟日志输出区</h2><span className={`log-hit-badge ${isAnimating ? 'is-streaming' : ''}`}>{isAnimating && <i aria-hidden="true" />}{isAnimating ? `生成中 · 共 ${hitCount} 条` : result ? `共命中 ${hitCount} 条日志` : '待生成'}</span></div>
+      <div className="log-stream-tools">
+        <button className="log-tool-button" disabled={!result || isAnimating || logs.length === 0} onClick={toggleAllRows} type="button">{allExpanded ? '全部折叠' : '全部展开'}</button>
+        <button className={`log-time-toggle ${timestampFormat === 'formatted' ? 'is-on' : ''}`} disabled={logs.length === 0} onClick={() => setTimestampFormat((current) => current === 'iso' ? 'formatted' : 'iso')} type="button"><span>时间戳</span><strong>{timestampFormat === 'iso' ? '原始 ISO' : '格式化'}</strong><i aria-hidden="true" /></button>
+        <button className="log-tool-button" disabled={!result || isAnimating} onClick={copyAllLogs} type="button">{copied ? '已复制' : '复制全部 JSON'}</button>
       </div>
     </header>
-    <div className="pane-scroll log-output-content" ref={contentRef} aria-live="polite">
-      {result && viewMode === 'json' ? <pre className="json-source"><code>{JSON.stringify(result, null, 2)}</code></pre> : isAnimating && visibleCount === 0 ? <div className="pane-empty"><span className="typing-cursor" /></div> : logs.length > 0 ? <LogPreview logs={logs} design={design} visibleCount={visibleCount} animate /> : isAnimating ? <div className="pane-empty"><span className="typing-cursor" /></div> : <div className="pane-empty"><span className="empty-sparkle">✦</span><p>生成的事件日志会显示在这里。</p></div>}
+    <div className="pane-scroll log-stream-scroll" ref={contentRef} aria-live="polite">
+      {logs.length > 0 ? <div className="log-stream-list">{logs.map((log, index) => {
+        const rowKey = log.logId || String(index)
+        const expanded = expandedRows.has(rowKey)
+        const summaryFields = [['eventName', log.eventName], ...Object.entries(log.properties || {})].filter(([, value]) => value !== '' && value != null)
+        return <article className={`log-stream-row ${expanded ? 'is-expanded' : ''} ${isAnimating ? 'is-writing' : ''}`} key={rowKey}>
+          <div className="log-stream-summary">
+            <button className="log-expand-button" aria-label={expanded ? '折叠日志' : '展开日志'} aria-expanded={expanded} disabled={isAnimating} onClick={() => toggleRow(rowKey)} type="button"><span>{expanded ? '▼' : '▶'}</span></button>
+            <span className="log-stream-index">{index + 1}</span>
+            <time className="log-stream-time">{formatLogTimestamp(log.eventTime, timestampFormat)}</time>
+            <div className="log-inline-fields">{summaryFields.map(([name, value]) => <span className="log-inline-pair" key={name}><span className="log-inline-key">{name}</span><span className="log-inline-value">{typeof value === 'object' ? JSON.stringify(value) : String(value)}</span></span>)}{isAnimating && index === logs.length - 1 && <i className="log-stream-caret" aria-hidden="true" />}</div>
+            <button className="log-copy-button" aria-label="复制单条 JSON" disabled={isAnimating} onClick={() => copyText(JSON.stringify(log, null, 2))} type="button">⧉</button>
+          </div>
+          {expanded && <ExpandedLogDetail log={log} timestampFormat={timestampFormat} tab={detailTabs[rowKey] || 'table'} onTabChange={(tab) => setRowTab(rowKey, tab)} />}
+        </article>
+      })}</div> : isAnimating ? <div className="pane-empty"><span className="typing-cursor" /></div> : <div className="pane-empty"><span className="empty-sparkle">⌕</span><p>生成的事件日志会显示在这里。</p></div>}
     </div>
     <footer className="pane-footer">
       <div className="pane-footer-note">日志预览仅用于确认；继续后将校验、脱敏并入库。</div>
@@ -389,7 +449,7 @@ export default function App() {
   const [designCompletedAt, setDesignCompletedAt] = useState(null)
   const [designElapsedMilliseconds, setDesignElapsedMilliseconds] = useState(null)
   const [translationResult, setTranslationResult] = useState(null)
-  const [visibleLogCount, setVisibleLogCount] = useState(0)
+  const [streamedLogs, setStreamedLogs] = useState([])
   const [ingestionResult, setIngestionResult] = useState(null)
   const [metricResult, setMetricResult] = useState(null)
   const designFormRef = useRef(null)
@@ -452,7 +512,7 @@ export default function App() {
           setDesignCompletedAt(new Date())
           setDesignElapsedMilliseconds(performance.now() - startedAt)
           setTranslationResult(null)
-          setVisibleLogCount(0)
+          setStreamedLogs([])
           setIngestionResult(null)
           setMetricResult(null)
         } else if (message.eventName === 'error') {
@@ -489,7 +549,7 @@ export default function App() {
   async function submitTranslation(event) {
     event.preventDefault()
     setTranslationResult(null)
-    setVisibleLogCount(0)
+    setStreamedLogs([])
     const result = await request('translate', { eventScript, eventDesign: designResult.eventDesign }, true)
     if (!result) {
       setBusy(false)
@@ -499,12 +559,34 @@ export default function App() {
     setIngestionResult(null)
     setMetricResult(null)
     const logs = result.eventLogs || []
-    const animatedCount = Math.min(logs.length, 12)
-    for (let index = 0; index < animatedCount; index += 1) {
-      await new Promise((resolve) => window.setTimeout(resolve, 110))
-      setVisibleLogCount(index + 1)
+    const displayLogs = []
+    function publishLogs() {
+      setStreamedLogs(displayLogs.map((log) => ({ ...log, properties: { ...log.properties } })))
     }
-    if (logs.length > animatedCount) setVisibleLogCount(logs.length)
+    for (const sourceLog of logs) {
+      const displayLog = { logId: sourceLog.logId, eventName: '', eventTime: '', properties: {} }
+      displayLogs.push(displayLog)
+      publishLogs()
+      displayLog.eventTime = await streamLogValue(sourceLog.eventTime, (partial) => {
+        displayLog.eventTime = partial
+        publishLogs()
+      })
+      publishLogs()
+      displayLog.eventName = await streamLogValue(sourceLog.eventName, (partial) => {
+        displayLog.eventName = partial
+        publishLogs()
+      })
+      publishLogs()
+      for (const [name, value] of Object.entries(sourceLog.properties || {})) {
+        displayLog.properties[name] = ''
+        await streamLogValue(value, (partial) => {
+          displayLog.properties[name] = partial
+          publishLogs()
+        })
+        displayLog.properties[name] = value
+        publishLogs()
+      }
+    }
     setBusy(false)
   }
 
@@ -541,7 +623,7 @@ export default function App() {
     setDesignCompletedAt(null)
     setDesignElapsedMilliseconds(null)
     setTranslationResult(null)
-    setVisibleLogCount(0)
+    setStreamedLogs([])
     setIngestionResult(null)
     setMetricResult(null)
   }
@@ -554,7 +636,7 @@ export default function App() {
     setDesignCompletedAt(null)
     setDesignElapsedMilliseconds(null)
     setTranslationResult(null)
-    setVisibleLogCount(0)
+    setStreamedLogs([])
     setIngestionResult(null)
     setMetricResult(null)
   }
@@ -600,11 +682,11 @@ export default function App() {
             <header className="pane-toolbar input-toolbar"><div className="pane-heading"><span className="pane-step">第 2 步</span><h2>事件脚本</h2></div></header>
             <div className="context-card"><div><strong>{designResult.eventDesign.eventName}</strong><code>{designResult.eventDesign.eventCode}</code></div></div>
             <form className="script-form" onSubmit={submitTranslation}>
-              <label>事件脚本<textarea required value={eventScript} onChange={(event) => { setEventScript(event.target.value); setTranslationResult(null); setVisibleLogCount(0); setIngestionResult(null); setMetricResult(null) }} placeholder="描述一次或多次事件发生时拿到的字段和值。" /></label>
+              <label>事件脚本<textarea required disabled={busy} value={eventScript} onChange={(event) => { setEventScript(event.target.value); setTranslationResult(null); setStreamedLogs([]); setIngestionResult(null); setMetricResult(null) }} placeholder="描述一次或多次事件发生时拿到的字段和值。" /></label>
               <div className="input-actions"><button className="primary-button" disabled={busy} type="submit">{busy ? '生成日志预览中…' : '生成日志预览'}</button></div>
             </form>
           </aside>
-          <TranslationOutput result={translationResult} design={designResult.eventDesign} visibleCount={visibleLogCount} isAnimating={busy} onPrevious={() => setActiveStep(0)} onContinue={() => setActiveStep(2)} />
+          <TranslationOutput result={translationResult} logs={streamedLogs} isAnimating={busy} onPrevious={() => setActiveStep(0)} onContinue={() => setActiveStep(2)} />
         </div>}
         {activeStep === 2 && <div className="design-workspace">
           <aside className="work-pane input-pane operation-pane">
