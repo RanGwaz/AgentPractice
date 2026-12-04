@@ -19,4 +19,5 @@ tracking:
     max-batch-size: 1000
 logging:
   level:
-    dev.langchain4j: DEBUG
+    dev.langchain4j: INFO
+    org.example.agentpractice.service.PromptedLlmService: DEBUG

@@ -19,7 +19,6 @@ import org.example.agentpractice.dto.MetricResultVo;
 import org.example.agentpractice.converter.BeanConverter;
 import org.example.agentpractice.po.EventLogPo;
 import org.example.agentpractice.repository.EventLogRepository;
-import org.example.agentpractice.util.SensitiveDataMasker;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -45,7 +44,22 @@ public class MetricCalculationService {
         if (param.getMetricRequirements().length() > 5000) {
             throw new IllegalArgumentException("指标需求超出长度限制");
         }
-        MetricPlanListDto planList = aiJsonParser.parse(promptedLlmService.generate("metric-planning.txt", param), MetricPlanListDto.class);
+        if (param.getLogIds() != null && param.getLogIds().size() > 1000) {
+            throw new IllegalArgumentException("本次指标计算关联的日志数量超出限制");
+        }
+        List<String> availableEventNames = eventLogRepository.findEventNames();
+        String eventCode = param.getEventCode();
+        if ((eventCode == null || eventCode.isBlank()) && availableEventNames.size() == 1) {
+            eventCode = availableEventNames.get(0);
+        }
+        List<String> availableFields = param.getAvailableFields();
+        if ((availableFields == null || availableFields.isEmpty()) && eventCode != null && !eventCode.isBlank()) {
+            availableFields = eventLogRepository.findPropertyNames(eventCode);
+        }
+        if (availableFields == null) {
+            availableFields = List.of();
+        }
+        MetricPlanListDto planList = aiJsonParser.parse(promptedLlmService.generate("metric-planning.txt", BeanConverter.toMetricPlanningInput(param, eventCode, availableFields, availableEventNames)), MetricPlanListDto.class);
         if (planList.getMetrics() == null || planList.getMetrics().isEmpty()) {
             throw new IllegalStateException("模型未生成可执行的指标计划");
         }
@@ -54,7 +68,10 @@ public class MetricCalculationService {
         }
         List<MetricResultVo> results = new ArrayList<>();
         for (MetricPlanDto plan : planList.getMetrics()) {
-            results.add(calculateOne(plan));
+            if (eventCode != null && !eventCode.isBlank()) {
+                plan.setEventName(eventCode);
+            }
+            results.add(calculateOne(plan, availableFields, param.getLogIds()));
         }
         return BeanConverter.toMetricCalculateVo(results);
     }
@@ -64,7 +81,7 @@ public class MetricCalculationService {
      * @param plan 模型生成的受限指标计划
      * @return 单项指标的计算结果
      */
-    private MetricResultVo calculateOne(MetricPlanDto plan) {
+    private MetricResultVo calculateOne(MetricPlanDto plan, List<String> availableFields, List<String> logIds) {
         if (plan == null || plan.getEventName() == null || plan.getEventName().isBlank()) {
             return invalidPlan(plan);
         }
@@ -75,13 +92,16 @@ public class MetricCalculationService {
         if (!"COUNT".equals(operation) && (plan.getFieldName() == null || plan.getFieldName().isBlank())) {
             return invalidPlan(plan);
         }
+        if (!"COUNT".equals(operation) && availableFields != null && !availableFields.isEmpty() && !availableFields.contains(plan.getFieldName())) {
+            return invalidPlan(plan);
+        }
         Instant startTime = parseTime(plan.getStartTime());
         Instant endTime = parseTime(plan.getEndTime());
         if (startTime != null && endTime != null && !startTime.isBefore(endTime)) {
             return invalidPlan(plan);
         }
-        String eventName = SensitiveDataMasker.maskText(plan.getEventName());
-        List<EventLogPo> events = eventLogRepository.findLogs(eventName, startTime, endTime);
+        String eventName = plan.getEventName();
+        List<EventLogPo> events = eventLogRepository.findLogs(eventName, startTime, endTime, logIds);
         List<Map<String, Object>> matchedProperties = new ArrayList<>();
         for (EventLogPo event : events) {
             Map<String, Object> properties = eventLogRepository.readProperties(event.getPayloadJson());

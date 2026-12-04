@@ -21,7 +21,7 @@ public class SensitiveDataMasker {
         String masked = text.replaceAll("(?i)(\\\"?(?:tsp[_-]?account[_-]?id|tsp[_-]?token|huawei[_-]?token|access[_-]?token|refresh[_-]?token|token|authorization|api[_-]?key|secret|password)\\\"?\\s*[:=]\\s*\\\")(.*?)(\\\")", "$1[已脱敏]$3");
         masked = masked.replaceAll("(?i)(authorization\\s*[:=]\\s*)bearer\\s+[^\\s,;\\]}]+", "$1[已脱敏]");
         masked = masked.replaceAll("(?i)((?:tsp[_-]?account[_-]?id|tsp[_-]?token|huawei[_-]?token|access[_-]?token|refresh[_-]?token|token|authorization|api[_-]?key|secret|password)\\s*[:=]\\s*)([^\\s,;\\]}]+)", "$1[已脱敏]");
-        masked = maskMatches(masked, "(?i)(?<![A-Za-z0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])", 3, 3);
+        masked = maskMatches(masked, "(?i)(?<![A-Za-z0-9])(?=[A-HJ-NPR-Z0-9]{0,16}[0-9])[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])", 3, 3);
         masked = maskMatches(masked, "(?<!\\d)1[3-9]\\d{9}(?!\\d)", 3, 3);
         return maskMatches(masked, "(?i)(?<![\\p{L}\\p{N}])[\\p{IsHan}][A-HJ-NPR-Z0-9][A-HJ-NPR-Z0-9]{5,6}(?![A-HJ-NPR-Z0-9])", 2, 2);
     }

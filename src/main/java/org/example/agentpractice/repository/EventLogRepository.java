@@ -43,6 +43,25 @@ public class EventLogRepository {
         return Set.copyOf(jdbcTemplate.queryForList(sql, String.class, logIds.toArray()));
     }
     /**
+     * 查询数据库中已有的事件编码。
+     * @return 去重后的事件编码
+     */
+    public List<String> findEventNames() {
+        return jdbcTemplate.queryForList("SELECT DISTINCT event_name FROM event_logs ORDER BY event_name", String.class);
+    }
+    /**
+     * 查询事件最近一条日志中的属性名。
+     * @param eventName 事件编码
+     * @return 属性名列表
+     */
+    public List<String> findPropertyNames(String eventName) {
+        List<String> payloads = jdbcTemplate.queryForList("SELECT payload_json FROM event_logs WHERE event_name = ? ORDER BY event_time DESC LIMIT 1", String.class, eventName);
+        if (payloads.isEmpty()) {
+            return List.of();
+        }
+        return readProperties(payloads.get(0)).keySet().stream().toList();
+    }
+    /**
      * 使用批处理和唯一日志标识实现幂等写入。
      * @param eventLogs 已校验并脱敏的日志
      * @return 本批次实际新增的日志标识
@@ -87,6 +106,17 @@ public class EventLogRepository {
      * @return 匹配的日志 PO 列表
      */
     public List<EventLogPo> findLogs(String eventName, Instant startTime, Instant endTime) {
+        return findLogs(eventName, startTime, endTime, List.of());
+    }
+    /**
+     * 按事件、时间范围和指定日志编号查询日志。
+     * @param eventName 事件编码
+     * @param startTime 包含的起始时间
+     * @param endTime 不包含的结束时间
+     * @param logIds 当前工作流的日志编号，可为空
+     * @return 匹配的日志 PO 列表
+     */
+    public List<EventLogPo> findLogs(String eventName, Instant startTime, Instant endTime, List<String> logIds) {
         StringBuilder sql = new StringBuilder("SELECT log_id, event_name, event_time, payload_json FROM event_logs WHERE event_name = ?");
         List<Object> parameters = new ArrayList<>();
         parameters.add(eventName);
@@ -97,6 +127,10 @@ public class EventLogRepository {
         if (endTime != null) {
             sql.append(" AND event_time < ?");
             parameters.add(Timestamp.from(endTime));
+        }
+        if (logIds != null && !logIds.isEmpty()) {
+            sql.append(" AND log_id IN (").append(String.join(",", Collections.nCopies(logIds.size(), "?"))).append(")");
+            parameters.addAll(logIds);
         }
         return jdbcTemplate.query(sql.toString(), (resultSet, rowNumber) -> BeanConverter.toEventLogPo(resultSet.getString("log_id"), resultSet.getString("event_name"), resultSet.getTimestamp("event_time").toInstant(), resultSet.getString("payload_json")), parameters.toArray());
     }

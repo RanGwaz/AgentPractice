@@ -38,6 +38,6 @@ public class DeepSeekChatModelProvider {
         if (apiKey.isBlank()) {
             throw new IllegalStateException("DeepSeekApiKey is missing from config.json");
         }
-        chatModel = OpenAiChatModel.builder().apiKey(apiKey).baseUrl("https://api.deepseek.com").modelName("deepseek-flash").timeout(Duration.ofSeconds(60)).logRequests(true).logResponses(true).build();
+        chatModel = OpenAiChatModel.builder().apiKey(apiKey).baseUrl("https://api.deepseek.com").modelName("deepseek-flash").timeout(Duration.ofSeconds(60)).logRequests(false).logResponses(false).build();
     }
 }

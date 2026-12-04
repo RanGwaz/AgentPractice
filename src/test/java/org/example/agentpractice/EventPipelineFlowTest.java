@@ -52,13 +52,13 @@ public class EventPipelineFlowTest {
     @DisplayName("四阶段串联：日志去重入库后准确计算三项指标")
     public void shouldRunAllFourStagesWithSyntheticData() throws Exception {
         String designResponse = """
-                {"eventCode":"synthetic_action_v1","eventName":"synthetic_action","businessPurpose":"虚构流程演示","triggerCondition":"合成动作完成","triggerTiming":"动作完成后","reportingFrequency":"每次","reportingChannel":"sample","eventParameters":"amount 为数字","privacyRequirements":"不包含个人数据","relatedMetrics":"事件数、总和、平均值"}
+                {"eventCode":"synthetic_action_v1","eventName":"虚构动作完成事件","businessPurpose":"虚构流程演示","triggerCondition":"合成动作完成","triggerTiming":"动作完成后","reportingFrequency":"每次","reportingChannel":"sample","eventParameters":"amount 为数字；chargedEnergyKwh 为数字","privacyRequirements":"敏感标识入库前脱敏","relatedMetrics":"事件数、总和、平均值"}
                 """;
         String translationResponse = """
-                {"eventLogs":[{"logId":"synthetic-log-001","eventName":"synthetic_action","eventTime":"2000-01-01T00:00:00Z","properties":{"amount":8}},{"logId":"synthetic-log-002","eventName":"synthetic_action","eventTime":"2000-01-01T00:01:00Z","properties":{"amount":12}}]}
+                {"eventLogs":[{"logId":"synthetic-log-001","eventName":"不一致的模型展示名","eventTime":"2000-01-01T00:00:00Z","properties":{"amount":8,"vin":"车辆标识虚构样例甲","licensePlate":"演示车牌甲","mobile":"演示手机号甲","tspAccountId":"虚构TSP账号甲"}},{"logId":"synthetic-log-002","eventName":"不一致的模型展示名","eventTime":"2000-01-01T00:01:00Z","properties":{"amount":12,"vin":"车辆标识虚构样例乙","licensePlate":"演示车牌乙","mobile":"演示手机号乙","tspAccountId":"虚构TSP账号乙"}}]}
                 """;
         String metricResponse = """
-                {"metrics":[{"metricName":"合成事件数","eventName":"synthetic_action","operation":"COUNT","fieldName":"","startTime":"","endTime":"","filterField":"","filterValue":""},{"metricName":"合成数值总和","eventName":"synthetic_action","operation":"SUM","fieldName":"amount","startTime":"","endTime":"","filterField":"","filterValue":""},{"metricName":"合成数值平均值","eventName":"synthetic_action","operation":"AVG","fieldName":"amount","startTime":"","endTime":"","filterField":"","filterValue":""}]}
+                {"metrics":[{"metricName":"合成事件数","eventName":"错误展示名","operation":"COUNT","fieldName":"","startTime":"","endTime":"","filterField":"","filterValue":""},{"metricName":"合成数值总和","eventName":"错误展示名","operation":"SUM","fieldName":"amount","startTime":"","endTime":"","filterField":"","filterValue":""},{"metricName":"合成数值平均值","eventName":"错误展示名","operation":"AVG","fieldName":"amount","startTime":"","endTime":"","filterField":"","filterValue":""}]}
                 """;
         when(promptedLlmService.generate(eq("event-design.txt"), any())).thenReturn(designResponse);
         when(promptedLlmService.generate(eq("event-script-translation.txt"), any())).thenReturn(translationResponse);
@@ -69,10 +69,13 @@ public class EventPipelineFlowTest {
         EventDesignVo design = eventPipelineDelegate.design(designParam);
         assertTrue(design.isComplete());
         assertEquals(10, design.getPresentFieldCount());
+        assertTrue(design.getEventDesign().getEventParameters().contains("chargedEnergyKwh"));
         EventScriptTranslateParam translateParam = objectMapper.readValue(objectMapper.writeValueAsString(Map.of("eventScript", "虚构脚本：合成动作完成后输出日志", "eventDesign", design.getEventDesign())), EventScriptTranslateParam.class);
         EventScriptTranslationVo translation = eventPipelineDelegate.translate(translateParam);
         assertEquals(2, translation.getGeneratedCount());
         assertEquals("未入库，仅返回转换结果", translation.getPersistenceState());
+        assertEquals("synthetic_action_v1", translation.getEventLogs().get(0).getEventName());
+        assertEquals("车辆标识虚构样例甲", translation.getEventLogs().get(0).getProperties().get("vin"));
         assertTrue(eventLogRepository.findExistingIds(translation.getEventLogs().stream().map(EventLogParam::getLogId).toList()).isEmpty());
         List<EventLogParam> submittedLogs = new ArrayList<>(translation.getEventLogs());
         submittedLogs.add(translation.getEventLogs().get(0));
@@ -83,14 +86,17 @@ public class EventPipelineFlowTest {
         assertEquals(1, ingestion.getDuplicateCount());
         assertEquals(0, ingestion.getRejectedCount());
         assertEquals(2, eventLogRepository.findExistingIds(translation.getEventLogs().stream().map(EventLogParam::getLogId).toList()).size());
-        MetricCalculateParam metricParam = objectMapper.readValue("""
-                {"metricRequirements":"计算 synthetic_action 事件数、amount 总和、amount 平均值"}
-                """, MetricCalculateParam.class);
+        Map<String, Object> storedProperties = eventLogRepository.readProperties(eventLogRepository.findLogs("synthetic_action_v1", null, null).get(0).getPayloadJson());
+        assertFalse("车辆标识虚构样例甲".equals(storedProperties.get("vin")));
+        assertEquals("[已脱敏]", storedProperties.get("tspAccountId"));
+        Map<String, Object> metricRequest = Map.of("metricRequirements", "计算事件数、amount 总和、amount 平均值", "logIds", translation.getEventLogs().stream().map(EventLogParam::getLogId).toList());
+        MetricCalculateParam metricParam = objectMapper.readValue(objectMapper.writeValueAsString(metricRequest), MetricCalculateParam.class);
         MetricCalculateVo metrics = eventPipelineDelegate.calculate(metricParam);
         assertEquals(3, metrics.getMetricCount());
         assertEquals("2", metrics.getResults().get(0).getValue());
         assertEquals("20", metrics.getResults().get(1).getValue());
         assertEquals("10", metrics.getResults().get(2).getValue());
+        assertEquals("synthetic_action_v1", metrics.getResults().get(0).getEventName());
         assertFalse(metrics.getResults().stream().anyMatch(result -> "指标计划无效".equals(result.getState())));
     }
 }

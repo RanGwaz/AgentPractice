@@ -24,7 +24,7 @@ public class EventScriptTranslationService {
         if (param == null || param.getEventScript() == null || param.getEventScript().isBlank()) {
             throw new IllegalArgumentException("事件脚本不能为空");
         }
-        if (param.getEventDesign() == null || param.getEventDesign().getEventName() == null || param.getEventDesign().getEventName().isBlank()) {
+        if (param.getEventDesign() == null || (isBlank(param.getEventDesign().getEventCode()) && isBlank(param.getEventDesign().getEventName()))) {
             throw new IllegalArgumentException("请提供有效的埋点设计");
         }
         if (param.getEventScript().length() > 20000) {
@@ -42,6 +42,15 @@ public class EventScriptTranslationService {
                 throw new IllegalStateException("模型生成的日志格式无效");
             }
         }
-        return BeanConverter.toSanitizedTranslation(result, param.getEventDesign().getEventName());
+        String eventIdentifier = isBlank(param.getEventDesign().getEventCode()) ? param.getEventDesign().getEventName() : param.getEventDesign().getEventCode();
+        return BeanConverter.toTranslation(result, eventIdentifier);
+    }
+    /**
+     * 判断字符串是否为空。
+     * @param value 待判断文本
+     * @return 为空时返回 true
+     */
+    private boolean isBlank(String value) {
+        return value == null || value.isBlank();
     }
 }

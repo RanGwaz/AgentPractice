@@ -30,7 +30,7 @@ public class EventDesignService {
         validateLength(param.getMetricRequirements(), 5000);
         validateLength(param.getDataDictionary(), 10000);
         EventDesignDto design = aiJsonParser.parse(promptedLlmService.generate("event-design.txt", param), EventDesignDto.class);
-        design = BeanConverter.toSanitizedEventDesign(design);
+        design = BeanConverter.toEventDesign(design);
         Map<String, String> fields = BeanConverter.toEventDesignFields(design);
         List<String> missingFields = fields.entrySet().stream().filter(entry -> entry.getValue() == null || entry.getValue().isBlank()).map(Map.Entry::getKey).toList();
         return BeanConverter.toEventDesignVo(design, missingFields);
